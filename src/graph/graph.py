@@ -3,16 +3,17 @@ from __future__ import annotations
 from src.graph.engine import END, START, StateGraph
 
 from src.graph.nodes import (
-    classify_econ_topic,
+    classify_question,
     econ_calculator,
-    economic_data_lookup,
     generate_answer,
     grade_documents,
+    looks_like_calculation,
+    out_of_scope_response,
     retrieve_econ_docs,
-    route_query_type,
     safety_response,
     validate_answer,
     validate_question,
+    world_bank_lookup,
 )
 from src.graph.state import EconomicsAgentState
 
@@ -21,33 +22,35 @@ def _valid_question_route(state: EconomicsAgentState) -> str:
     return "valid" if state.get("question_valid") else "invalid"
 
 
-def _econ_topic_route(state: EconomicsAgentState) -> str:
-    return "econ" if state.get("econ_topic") else "not_econ"
-
-
-def _blocked_route(state: EconomicsAgentState) -> str:
-    return "blocked" if state.get("blocked") else "continue"
-
-
-def _tool_route(state: EconomicsAgentState) -> str:
-    if state.get("needs_data_lookup"):
-        return "data_lookup"
-    if state.get("needs_calculation"):
+def _classify_route(state: EconomicsAgentState) -> str:
+    query_type = state.get("query_type")
+    if query_type == "unsafe_prediction":
+        return "unsafe"
+    # Checked before the "unknown" (off-topic) branch: a question that names a
+    # supported calculation and gives numbers is economics-related by
+    # definition, even if it doesn't happen to use one of the ECON_KEYWORDS.
+    if looks_like_calculation(state["question"]):
         return "calculate"
-    return "generate"
+    if query_type == "unknown":
+        return "unknown"
+    return "continue"
+
+
+def _needs_world_bank_route(state: EconomicsAgentState) -> str:
+    return "lookup" if state.get("query_type") in ("country_comparison", "time_series") else "generate"
 
 
 def build_graph():
     workflow = StateGraph(EconomicsAgentState)
 
     workflow.add_node("validate_question", validate_question)
-    workflow.add_node("classify_econ_topic", classify_econ_topic)
-    workflow.add_node("route_query_type", route_query_type)
+    workflow.add_node("classify_question", classify_question)
     workflow.add_node("safety_response", safety_response)
+    workflow.add_node("out_of_scope_response", out_of_scope_response)
+    workflow.add_node("econ_calculator", econ_calculator)
     workflow.add_node("retrieve_econ_docs", retrieve_econ_docs)
     workflow.add_node("grade_documents", grade_documents)
-    workflow.add_node("economic_data_lookup", economic_data_lookup)
-    workflow.add_node("econ_calculator", econ_calculator)
+    workflow.add_node("world_bank_lookup", world_bank_lookup)
     workflow.add_node("generate_answer", generate_answer)
     workflow.add_node("validate_answer", validate_answer)
 
@@ -56,37 +59,39 @@ def build_graph():
     workflow.add_conditional_edges(
         "validate_question",
         _valid_question_route,
-        {"valid": "classify_econ_topic", "invalid": END},
+        {"valid": "classify_question", "invalid": END},
     )
 
+    # Unsafe predictions/policy recommendations and off-topic questions are
+    # both stopped before any retrieval. A question that names a supported
+    # calculation and gives numbers skips retrieval and goes straight to the
+    # calculator, since the answer is self-contained. Everything else goes
+    # through local document retrieval.
     workflow.add_conditional_edges(
-        "classify_econ_topic",
-        _econ_topic_route,
-        {"econ": "route_query_type", "not_econ": END},
-    )
-
-    # Predictions and policy-advice requests are blocked before any retrieval
-    # or tool call. Otherwise, local document retrieval always runs first.
-    workflow.add_conditional_edges(
-        "route_query_type",
-        _blocked_route,
-        {"blocked": "safety_response", "continue": "retrieve_econ_docs"},
-    )
-    workflow.add_edge("safety_response", END)
-    workflow.add_edge("retrieve_econ_docs", "grade_documents")
-
-    workflow.add_conditional_edges(
-        "grade_documents",
-        _tool_route,
+        "classify_question",
+        _classify_route,
         {
-            "data_lookup": "economic_data_lookup",
+            "unsafe": "safety_response",
+            "unknown": "out_of_scope_response",
             "calculate": "econ_calculator",
-            "generate": "generate_answer",
+            "continue": "retrieve_econ_docs",
         },
     )
+    workflow.add_edge("safety_response", END)
+    workflow.add_edge("out_of_scope_response", END)
 
-    workflow.add_edge("economic_data_lookup", "generate_answer")
     workflow.add_edge("econ_calculator", "generate_answer")
+    workflow.add_edge("retrieve_econ_docs", "grade_documents")
+
+    # country_comparison and time_series questions also call the World Bank
+    # tool for a live number, on top of the retrieved local context.
+    workflow.add_conditional_edges(
+        "grade_documents",
+        _needs_world_bank_route,
+        {"lookup": "world_bank_lookup", "generate": "generate_answer"},
+    )
+    workflow.add_edge("world_bank_lookup", "generate_answer")
+
     workflow.add_edge("generate_answer", "validate_answer")
     workflow.add_edge("validate_answer", END)
 

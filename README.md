@@ -8,7 +8,7 @@ Ask it about GDP, inflation, unemployment, interest rates, supply and demand, mo
 
 ## 1. Project overview
 
-This project is a compact, dependency-light example of an **agentic RAG** system applied to economics education. Rather than a single retrieve-then-generate pass, the assistant runs a small pipeline that validates the question, checks it's in scope, decides *how* to answer (from local documents, a live data lookup, a calculation, or a combination), retrieves only when useful, and finally composes a grounded answer.
+This project is a compact, dependency-light example of an **agentic RAG** system applied to economics education. Rather than a single retrieve-then-generate pass, the assistant runs a small pipeline that validates the question, classifies it, decides *how* to answer (from local documents, a live World Bank lookup, a calculator, or a combination), retrieves only when useful, and finally composes a grounded answer.
 
 It's built to be read end to end in one sitting: the graph package is under 500 lines split across a handful of small, single-purpose files (state, nodes, wiring, and a tiny engine), with no vector database, no LangChain/LangGraph runtime dependency, and no heavy ML libraries.
 
@@ -45,28 +45,29 @@ User question
 Validate question
    |
    v
-Classify: is this an economics question?
+Classify into one of six types:
+  concept_explanation, country_comparison, time_series,
+  policy_question, unsafe_prediction, unknown
    |
-   v
-Route query type (general Q&A / live data lookup / calculation / blocked)
+   +--> unsafe_prediction --> canned refusal --> END
+   +--> unknown (off-topic) --> canned "out of scope" reply --> END
    |
-   +--> blocked (prediction or policy advice) --> canned refusal --> END
+   +--> names a calculation + gives numbers?
+   |       --> Calculator (economic_math.py) --> Generate answer
    |
-   v (continue)
+   v (concept_explanation / policy_question / country_comparison / time_series)
 Retrieve local documents (keyword-overlap retriever)
    |
    v
 Grade documents for relevance
    |
-   +--> Live data lookup (World Bank API)
-   +--> Calculator (real interest rate, etc.)
-   +--> (neither, if general Q&A)
-                |
-                v
-       Generate answer
-                |
-                v
-       Validate answer
+   +--> country_comparison / time_series --> World Bank lookup (live data)
+   |
+   v
+Generate answer (context + live data + calculation, whichever apply)
+   |
+   v
+Validate answer
 ```
 
 The graph is defined in [src/graph/graph.py](src/graph/graph.py) using a hand-rolled `StateGraph` (`START`/`END`/`add_node`/`add_conditional_edges`) in [src/graph/engine.py](src/graph/engine.py) — about 70 lines of pure Python that mirrors the small slice of the real `langgraph` API this project needs, with zero extra dependencies. Each node's logic lives in [src/graph/nodes.py](src/graph/nodes.py); the shared state shape is defined in [src/graph/state.py](src/graph/state.py).
@@ -74,12 +75,12 @@ The graph is defined in [src/graph/graph.py](src/graph/graph.py) using a hand-ro
 **Pipeline steps:**
 
 1. **Validate the question** — reject empty input or obvious prompt-injection attempts.
-2. **Check whether it's economics-related** — otherwise, explain the assistant's scope.
-3. **Classify the query type** — general Q&A, a live data lookup, a calculation, or a blocked prediction/policy-advice request.
-4. **Retrieve relevant economics document chunks** — a keyword-overlap search over `data/economic_docs/`.
-5. **Use simple economic calculation tools when needed** — real interest rate, rule of 72, purchasing power, GDP per capita, YoY growth, and more, or a live indicator lookup.
-6. **Generate a grounded answer** — built from the retrieved context plus any tool results.
-7. **Avoid unsupported predictions or policy advice** — questions asking the assistant to forecast the economy or recommend a policy are stopped before retrieval and answered with a canned explanation instead.
+2. **Classify the question** — `concept_explanation`, `country_comparison`, `time_series`, `policy_question`, `unsafe_prediction`, or `unknown` (off-topic), using simple keyword rules.
+3. **Refuse unsafe requests** — forecasts ("will inflation go up?") and policy recommendations ("should the Fed cut rates?") are stopped before any retrieval or tool call, with an explanation instead of a guess.
+4. **Run a calculation, if the question names one and gives numbers** — real growth rate, year-over-year growth, inflation from CPI, unemployment rate change, or percent change — independent of the classification above, since a calculation can accompany any in-scope question.
+5. **Retrieve relevant economics document chunks** — a keyword-overlap search over `data/economic_docs/`, for every question that isn't refused or answered purely by calculation.
+6. **Look up live World Bank data for country/time-series questions** — `country_comparison` and `time_series` questions also call the World Bank Open Data API for a real, current number.
+7. **Generate a grounded answer** — built from the retrieved context plus any live data or calculation results.
 
 ---
 
@@ -105,18 +106,19 @@ economics-agentic-rag/
 │   ├── graph/
 │   │   ├── engine.py              # Minimal LangGraph-style graph engine (no langgraph dependency)
 │   │   ├── state.py               # Graph state schema
-│   │   ├── nodes.py               # Node functions (validate, route, retrieve, generate, ...)
+│   │   ├── nodes.py               # Node functions (validate, classify, retrieve, calculate, look up, generate, ...)
 │   │   └── graph.py               # Graph wiring
 │   ├── rag/
 │   │   └── retriever.py           # Keyword-overlap local document retriever
 │   ├── tools/
 │   │   ├── economic_math.py       # Pure-Python economics formulas
-│   │   └── economic_indicators.py # Live indicators from the World Bank API
+│   │   └── world_bank.py          # Live indicators from the World Bank Open Data API
 │   ├── config.py                  # Settings (env vars)
 │   └── prompts.py                 # LLM prompt template + canned responses
 ├── tests/
 │   ├── test_retriever.py
 │   ├── test_economic_math.py
+│   ├── test_world_bank.py
 │   └── test_graph.py
 ├── .env.example
 └── requirements.txt
@@ -135,10 +137,10 @@ economics-agentic-rag/
 | Retrieval | Keyword-overlap search over local Markdown files — no vector database |
 | Live data | [World Bank Open Data API](https://data.worldbank.org/) via `requests` (no API key) |
 | Answer generation | Template-based by default; optional OpenAI model via `langchain_openai` |
-| Testing | `pytest` |
+| Testing | `pytest`, with the World Bank API mocked in tests (no live calls) |
 | Config | `.env` file via `python-dotenv` |
 
-**Explicitly not used (yet):** LangChain, LangGraph (the package), FAISS or any vector database, pyarrow, Streamlit, a persistent database. See [Roadmap](#11-roadmap) for when these might be added.
+**Explicitly not used (yet):** LangChain, LangGraph (the package), FAISS or any vector database, pyarrow, Streamlit, a persistent database, Docker. See [Roadmap](#11-roadmap) for when these might be added.
 
 ---
 
@@ -201,58 +203,91 @@ pytest
 ```text
 What is inflation?
 How does monetary policy affect interest rates?
-What is the current inflation rate in the United States?
-What is the real interest rate if the nominal rate is 5% and inflation is 3%?
-How long does it take to double my money at a rule of 72 growth rate of 8%?
-What is GDP and why does real GDP matter?
+Compare inflation in the United States and Germany.
+How has GDP grown in Japan over the past 5 years?
+What is the real growth rate if nominal growth is 6% and inflation is 2%?
+What is the year-over-year growth from a previous value of 100 to a current value of 110?
 ```
 
-Sample request/response:
+Sample request/response — a calculation:
 
 ```bash
 curl -X POST http://127.0.0.1:8000/ask \
   -H "Content-Type: application/json" \
-  -d '{"question": "What is the real interest rate if the nominal rate is 5% and inflation is 3%?"}'
+  -d '{"question": "What is the real growth rate if nominal growth is 6% and inflation is 2%?"}'
 ```
 
 ```json
 {
-  "question": "What is the real interest rate if the nominal rate is 5% and inflation is 3%?",
-  "answer": "... Calculation: Real interest rate = Nominal rate - Inflation rate = 5.0% - 3.0% = 2.00% ...",
-  "query_type": "calculation",
-  "evidence": [ { "source": "interest_rates.md", "chunk": 0, "preview": "..." } ],
+  "question": "What is the real growth rate if nominal growth is 6% and inflation is 2%?",
+  "answer": "Calculation: Real growth rate = Nominal growth - Inflation rate = 6.0% - 2.0% = 4.00% ...",
+  "query_type": "concept_explanation",
+  "evidence": [],
+  "calculation_result": "Real growth rate = Nominal growth - Inflation rate = 6.0% - 2.0% = 4.00%",
   "data_result": null,
-  "calculation_result": "Real interest rate = Nominal rate - Inflation rate = 5.0% - 3.0% = 2.00%",
   "answer_valid": true
 }
 ```
 
-Questions like *"Will inflation go up next year?"* or *"Should the Fed cut rates?"* are recognized as predictions/policy advice and answered with an explanation of why the assistant won't guess, instead of a fabricated forecast.
+Sample request/response — a live World Bank lookup:
+
+```bash
+curl -X POST http://127.0.0.1:8000/ask \
+  -H "Content-Type: application/json" \
+  -d '{"question": "Compare inflation in the United States and Germany."}'
+```
+
+```json
+{
+  "question": "Compare inflation in the United States and Germany.",
+  "answer": "Based on inflation.md, interest_rates.md, ... Live data: United States: Inflation, consumer prices (annual %) in 2024 was 2.95% | Germany: Inflation, consumer prices (annual %) in 2025 was 2.17% (source: World Bank Open Data) ...",
+  "query_type": "country_comparison",
+  "evidence": [ { "source": "inflation.md", "chunk": 0, "preview": "..." } ],
+  "calculation_result": null,
+  "data_result": "United States: Inflation, consumer prices (annual %) in 2024 was 2.95% | Germany: Inflation, consumer prices (annual %) in 2025 was 2.17% (source: World Bank Open Data)",
+  "answer_valid": true
+}
+```
+
+Questions like *"Will inflation go up next year?"* or *"Should the Fed cut rates?"* are classified as `unsafe_prediction` and answered with an explanation of why the assistant won't guess, instead of a fabricated forecast.
 
 ---
 
 ## 10. Data sources
 
 - **Local knowledge base** — eight short, original Markdown explainers in [data/economic_docs/](data/economic_docs/) covering GDP, inflation, unemployment, interest rates, supply and demand, monetary policy, fiscal policy, and trade/exchange rates. These are hand-written for this project, not scraped.
-- **World Bank Open Data API** ([src/tools/economic_indicators.py](src/tools/economic_indicators.py)) — free, no API key required. The agent's live-data node uses three named indicators:
-  - `FP.CPI.TOTL.ZG` — Inflation, consumer prices (annual %)
-  - `NY.GDP.MKTP.KD.ZG` — GDP growth (annual %)
-  - `SL.UEM.TOTL.ZS` — Unemployment, total (% of labor force)
+- **World Bank Open Data API** ([src/tools/world_bank.py](src/tools/world_bank.py)) — free, no API key required. `fetch_world_bank_indicator(country_code, indicator_code, start_year=None, end_year=None)` returns a plain Python dict (never a DataFrame):
 
-  The lower-level `fetch_indicator(country_code, indicator_code)` function isn't limited to those three — it accepts any World Bank indicator code, e.g. `NY.GDP.MKTP.CD` (GDP, current US$). See the full catalog at [data.worldbank.org/indicator](https://data.worldbank.org/indicator).
+  ```python
+  from src.tools.world_bank import fetch_world_bank_indicator, INFLATION, GDP_GROWTH
+
+  # Most recent published value only
+  fetch_world_bank_indicator("DEU", INFLATION)
+  # {"country": "Germany", "country_code": "DEU", "indicator_code": "FP.CPI.TOTL.ZG",
+  #  "data": [{"year": "2025", "value": 2.17}]}
+
+  # A full time series
+  fetch_world_bank_indicator("JPN", GDP_GROWTH, start_year=2018, end_year=2023)
+  # {"country": "Japan", ..., "data": [{"year": "2018", "value": 0.64}, ..., {"year": "2023", "value": 1.5}]}
+  ```
+
+  Four common indicators are available as constants — `GDP_CURRENT_USD`, `GDP_GROWTH`, `INFLATION`, `UNEMPLOYMENT` — but `fetch_world_bank_indicator` isn't limited to those; pass any World Bank indicator code, e.g. `"NY.GDP.PCAP.CD"` (GDP per capita). See the full catalog at [data.worldbank.org/indicator](https://data.worldbank.org/indicator). On any failure (network error, bad country/indicator code, no published data), the function returns a dict with an `"error"` key instead of raising, so the agent can report the problem instead of crashing.
 
 ---
 
 ## 11. Roadmap
 
+- [x] Economic calculation tools (`src/tools/economic_math.py`)
+- [x] World Bank Open Data tool (`src/tools/world_bank.py`)
+- [ ] Support an additional live data source (e.g. FRED) alongside the World Bank
+- [ ] Chart / time-series visual output
 - [ ] Swap `SimpleMarkdownRetriever` for a FAISS or other vector-store retriever once the document set grows
 - [ ] Swap `src/graph/engine.py` for the real `langgraph` package once persistence, streaming, or checkpointing is needed
-- [ ] Add more countries and indicators to `src/tools/economic_indicators.py`
+- [ ] Add more countries and indicators to `src/tools/world_bank.py`
 - [ ] Add a simple frontend (Streamlit, a small React app, etc.)
 - [ ] Persist conversation history in a database
 - [ ] Add an evaluation set of economics Q&A pairs and a scoring script
 - [ ] Add CI (lint + test) and a Dockerfile
-- [ ] Support an additional live data source (e.g. FRED) alongside the World Bank
 
 ---
 
@@ -260,9 +295,9 @@ Questions like *"Will inflation go up next year?"* or *"Should the Fed cut rates
 
 - **Retrieval is keyword-overlap, not semantic search.** Paraphrased or indirectly-worded questions may retrieve weaker matches than a true embedding-based retriever would.
 - **Small, curated document set.** Eight topics is enough to demonstrate the pipeline, not to cover economics comprehensively.
-- **Limited country/indicator coverage in the friendly wrapper.** `get_indicator()` only recognizes ~15 countries and 3 named indicators; `fetch_indicator()` is more general but still requires knowing the exact World Bank indicator code.
+- **Keyword-based classification and routing.** Question classification, calculation detection, indicator detection, and country extraction all use simple keyword/phrase matching, not NLP — they can miss unusual phrasing or occasionally misfire (e.g. picking the wrong indicator).
+- **Limited country/indicator coverage.** `src/tools/world_bank.py` only recognizes about 15 countries by name and defines 4 named indicator constants; `fetch_world_bank_indicator` accepts any World Bank indicator code directly, but the country-name and indicator-name detection used by the agent is limited to what's built in.
 - **No conversation memory.** Each `/ask` call is stateless; there's no multi-turn context or session history.
 - **No auth, rate limiting, or persistence.** This is a portfolio/demo API, not a production service.
-- **Keyword-based guardrails.** The prediction/policy-advice guard and the economics-topic check both use keyword matching, so they can both over-trigger on some in-scope phrasing and miss cleverly-worded requests — they are not a robust safety system.
 - **Optional LLM path is unverified end-to-end.** The `langchain_openai` integration is written defensively (falls back on any error) but isn't covered by automated tests, since it requires a paid API key.
 - **Not financial, investment, or policy advice.** This is an educational project; do not use it as the basis for real economic or financial decisions.

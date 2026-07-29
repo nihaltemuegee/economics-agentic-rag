@@ -59,7 +59,49 @@ Work through these in order. Do not start a version until the prior one is confi
 - [ ] **V6** — Evaluation system
 - [ ] **V7** — GitHub-ready final project
 
-V1–V3 are built and verified (`pytest` passes, `/health` and `/ask` work end to end). V4–V7 are not started.
+V1 is built and verified (`pytest` passes, `/health` and `/ask` work end to end, and the
+classifier correctly routes `concept_explanation`, `country_comparison`, `time_series`,
+`policy_question`, `unsafe_prediction`, and `unknown` questions).
+
+V2 is built and verified: `src/tools/economic_math.py` has `percent_change`,
+`year_over_year_growth`, `inflation_rate_from_cpi`, `real_growth_rate`, and
+`unemployment_rate_change`, each with a docstring and a safe `ValueError` instead of a raw
+`ZeroDivisionError`. A question that names one of these calculations and gives at least two
+numbers is detected by `looks_like_calculation()` in `src/graph/nodes.py` and routed
+straight to the `econ_calculator` node (skipping retrieval), independent of the V1
+`query_type` classification.
+
+V3 is built and verified: `src/tools/world_bank.py` has `fetch_world_bank_indicator(
+country_code, indicator_code, start_year=None, end_year=None)`, returning plain dicts (never
+a DataFrame), plus `GDP_CURRENT_USD`/`GDP_GROWTH`/`INFLATION`/`UNEMPLOYMENT` constants and a
+`resolve_country_code()` helper. It replaces the old, never-wired
+`src/tools/economic_indicators.py`, which has been deleted. `country_comparison` and
+`time_series` questions route to the new `world_bank_lookup` node in `src/graph/nodes.py`
+(via `_needs_world_bank_route` in `src/graph/graph.py`), which runs *after* local retrieval
+so the answer gets both grounded context and a live number. Tests mock `requests.get` —
+no live network calls during `pytest`.
+
+Note: World Bank's public API has no documented rate limit, but empirically returns
+occasional transient `400`s under rapid repeated calls from the same client (observed during
+manual smoke testing, not during `pytest`, which is fully mocked). The graceful
+`"error"`-key-instead-of-raising design in `fetch_world_bank_indicator` already handles this
+correctly — nothing to fix, just don't be surprised by it if you hit the live API repeatedly
+in quick succession. V4 (FRED) should use the same graceful-error pattern.
+
+**Bug fixed after initial V3 ship:** `classify_question()` in `src/graph/nodes.py` only
+caught `time_series` via fixed phrases (`TIME_SERIES_TERMS`, e.g. "over the past", "how
+has") and `country_comparison` via 2+ country mentions or a comparison word. A single-country
+data request with neither — e.g. "Get GDP growth for Germany from 2018 to 2023." — fell
+through to `concept_explanation` and never reached `world_bank_lookup`, silently answering
+from local RAG only. Fixed by adding two more signals: an imperative data-request verb
+(`DATA_QUERY_VERBS` — "get", "show", "find", ...) combined with at least one country
+mention, and an explicit year range (reusing `_detect_year_range`, now defined earlier in
+the file so `classify_question` can call it too). `COUNTRY_NAMES` (nodes.py) and
+`COUNTRY_CODES` (world_bank.py) also both gained Turkey, Italy, and Spain. If V4 (FRED)
+introduces its own question-classification quirks, check whether they're really new FRED
+logic or the same "conceptual-question default swallows a data-request question" shape as
+this bug — it's an easy trap for keyword-based classifiers in general, not just
+World-Bank-specific.
 
 ## How to work on a version
 

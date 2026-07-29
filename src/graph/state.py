@@ -10,16 +10,15 @@ class EconomicsAgentState(TypedDict, total=False):
     question_valid: bool
     question_status: Annotated[list[str], operator.add]
 
-    econ_topic: bool
+    # One of: concept_explanation, country_comparison, time_series,
+    # policy_question, unsafe_prediction, unknown.
     query_type: str
     blocked: bool
 
-    needs_data_lookup: bool
-    data_indicator: Optional[str]
-    data_result: Optional[str]
-
     needs_calculation: bool
     calculation_result: Optional[str]
+
+    data_result: Optional[str]
 
     documents: list[Any]
     evidence: list[dict]

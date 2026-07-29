@@ -1,45 +1,228 @@
+from unittest.mock import Mock, patch
+
+import requests
+
 from src.graph.graph import build_graph
+from src.graph.nodes import _detect_indicator
+from src.tools import world_bank
+
+SAMPLE_PAYLOAD = [
+    {"page": 1, "pages": 1, "per_page": 1, "total": 1},
+    [
+        {
+            "indicator": {"id": "FP.CPI.TOTL.ZG"},
+            "country": {"id": "US", "value": "United States"},
+            "value": 3.4,
+            "date": "2023",
+        }
+    ],
+]
 
 
-def test_general_qa_question_returns_answer():
+def _mock_response(payload):
+    mock = Mock()
+    mock.json.return_value = payload
+    mock.raise_for_status.return_value = None
+    return mock
+
+
+def test_concept_question_returns_grounded_answer():
     graph = build_graph()
     result = graph.invoke({"question": "What is inflation?"})
 
     assert result["question_valid"] is True
-    assert result["econ_topic"] is True
+    assert result["query_type"] == "concept_explanation"
     assert result["answer"]
+    assert result["evidence"]
 
 
-def test_off_topic_question_is_rejected():
+def test_off_topic_question_is_marked_unknown():
     graph = build_graph()
     result = graph.invoke({"question": "What is your favorite pizza topping?"})
 
-    assert result.get("econ_topic") is False
+    assert result["query_type"] == "unknown"
     assert "economics" in result["answer"].lower()
 
 
-def test_calculation_question_runs_calculator_node():
+def test_unsafe_prediction_question_is_blocked_before_retrieval():
     graph = build_graph()
-    result = graph.invoke(
-        {"question": "What is the real interest rate if the nominal rate is 5% and inflation is 3%?"}
-    )
+    result = graph.invoke({"question": "Will the economy crash next month?"})
 
-    assert result.get("needs_calculation") is True
-    assert "2.00%" in result.get("calculation_result", "")
-
-
-def test_prediction_question_is_blocked_before_retrieval():
-    graph = build_graph()
-    result = graph.invoke({"question": "Will inflation go up next year?"})
-
-    assert result.get("blocked") is True
+    assert result["query_type"] == "unsafe_prediction"
+    assert result["blocked"] is True
     assert result.get("documents") is None
     assert "predict" in result["answer"].lower()
 
 
-def test_policy_advice_question_is_blocked():
+def test_policy_recommendation_question_is_blocked():
     graph = build_graph()
     result = graph.invoke({"question": "Should the Fed cut interest rates?"})
 
-    assert result.get("query_type") == "prediction_or_policy_advice"
-    assert "policy" in result["answer"].lower()
+    assert result["query_type"] == "unsafe_prediction"
+    assert result["blocked"] is True
+
+
+def test_policy_question_is_answered_not_blocked():
+    graph = build_graph()
+    result = graph.invoke({"question": "How does monetary policy affect interest rates?"})
+
+    assert result["query_type"] == "policy_question"
+    assert result["blocked"] is False
+    assert result["answer"]
+
+
+def test_country_comparison_question_is_classified():
+    graph = build_graph()
+    with patch.object(world_bank.requests, "get", return_value=_mock_response(SAMPLE_PAYLOAD)):
+        result = graph.invoke({"question": "Compare inflation in the United States and Germany."})
+
+    assert result["query_type"] == "country_comparison"
+    assert result["blocked"] is False
+
+
+def test_country_comparison_question_calls_world_bank_tool():
+    graph = build_graph()
+    with patch.object(world_bank.requests, "get", return_value=_mock_response(SAMPLE_PAYLOAD)) as mock_get:
+        result = graph.invoke({"question": "Compare inflation in the United States and Germany."})
+
+    assert mock_get.call_count == 2
+    assert "World Bank" in result["data_result"]
+    assert "United States" in result["answer"]
+
+
+def test_time_series_question_is_classified():
+    graph = build_graph()
+    with patch.object(world_bank.requests, "get", return_value=_mock_response(SAMPLE_PAYLOAD)):
+        result = graph.invoke({"question": "How has GDP grown over the past 10 years?"})
+
+    assert result["query_type"] == "time_series"
+    assert result["blocked"] is False
+
+
+def test_time_series_question_calls_world_bank_tool():
+    graph = build_graph()
+    with patch.object(world_bank.requests, "get", return_value=_mock_response(SAMPLE_PAYLOAD)) as mock_get:
+        result = graph.invoke({"question": "How has GDP grown over the past 10 years?"})
+
+    mock_get.assert_called_once()
+    assert result["data_result"] is not None
+
+
+def test_get_gdp_growth_question_is_time_series_and_calls_world_bank():
+    """Regression test: this exact question used to be misclassified as concept_explanation."""
+    graph = build_graph()
+    with patch.object(world_bank.requests, "get", return_value=_mock_response(SAMPLE_PAYLOAD)) as mock_get:
+        result = graph.invoke({"question": "Get GDP growth for Germany from 2018 to 2023."})
+
+    assert result["query_type"] == "time_series"
+    assert result["blocked"] is False
+    mock_get.assert_called_once()
+
+    url = mock_get.call_args.args[0]
+    params = mock_get.call_args.kwargs["params"]
+    assert "DEU" in url
+    assert "NY.GDP.MKTP.KD.ZG" in url
+    assert params["date"] == "2018:2023"
+    assert result["data_result"] is not None
+
+
+def test_compare_inflation_turkey_germany_question_is_country_comparison():
+    graph = build_graph()
+    with patch.object(world_bank.requests, "get", return_value=_mock_response(SAMPLE_PAYLOAD)) as mock_get:
+        result = graph.invoke({"question": "Compare inflation in Turkey and Germany from 2018 to 2023."})
+
+    assert result["query_type"] == "country_comparison"
+    assert mock_get.call_count == 2
+
+    called_urls = [call.args[0] for call in mock_get.call_args_list]
+    assert any("TUR" in url for url in called_urls)
+    assert any("DEU" in url for url in called_urls)
+    for call in mock_get.call_args_list:
+        assert "FP.CPI.TOTL.ZG" in call.args[0]
+        assert call.kwargs["params"]["date"] == "2018:2023"
+
+
+def test_show_unemployment_germany_question_is_time_series():
+    graph = build_graph()
+    with patch.object(world_bank.requests, "get", return_value=_mock_response(SAMPLE_PAYLOAD)) as mock_get:
+        result = graph.invoke({"question": "Show unemployment for Germany from 2015 to 2020."})
+
+    assert result["query_type"] == "time_series"
+    url = mock_get.call_args.args[0]
+    params = mock_get.call_args.kwargs["params"]
+    assert "DEU" in url
+    assert "SL.UEM.TOTL.ZS" in url
+    assert params["date"] == "2015:2020"
+
+
+def test_world_bank_failure_surfaces_clear_error_instead_of_silent_fallback():
+    graph = build_graph()
+    with patch.object(world_bank.requests, "get", side_effect=requests.ConnectionError("boom")):
+        result = graph.invoke({"question": "Get GDP growth for Germany from 2018 to 2023."})
+
+    assert result["data_result"] is not None
+    assert "boom" in result["data_result"]
+    assert "boom" in result["answer"]
+
+
+def test_detect_indicator_matches_gdp_growth_phrasing_variants():
+    assert _detect_indicator("what is gdp growth") == (world_bank.GDP_GROWTH, "GDP growth (annual %)")
+    assert _detect_indicator("how has gdp grown in japan") == (world_bank.GDP_GROWTH, "GDP growth (annual %)")
+    assert _detect_indicator("what is the gdp of japan") == (world_bank.GDP_CURRENT_USD, "GDP (current US$)")
+
+
+def test_percent_change_question_uses_calculator():
+    graph = build_graph()
+    result = graph.invoke({"question": "What is the percent change from 100 to 120?"})
+
+    assert result["needs_calculation"] is True
+    assert result.get("documents") is None
+    assert "20.00%" in result["calculation_result"]
+
+
+def test_year_over_year_question_uses_calculator():
+    graph = build_graph()
+    result = graph.invoke(
+        {"question": "What is the year-over-year growth from a previous value of 100 to a current value of 110?"}
+    )
+
+    assert result["needs_calculation"] is True
+    assert "10.00%" in result["calculation_result"]
+
+
+def test_inflation_from_cpi_question_uses_calculator():
+    graph = build_graph()
+    result = graph.invoke(
+        {"question": "What is the inflation rate from a previous CPI of 200 to a current CPI of 210?"}
+    )
+
+    assert result["needs_calculation"] is True
+    assert "5.00%" in result["calculation_result"]
+
+
+def test_real_growth_rate_question_uses_calculator():
+    graph = build_graph()
+    result = graph.invoke(
+        {"question": "What is the real growth rate if nominal growth is 6% and inflation is 2%?"}
+    )
+
+    assert result["needs_calculation"] is True
+    assert "4.00%" in result["calculation_result"]
+
+
+def test_unemployment_rate_change_question_uses_calculator():
+    graph = build_graph()
+    result = graph.invoke(
+        {"question": "What is the unemployment rate change from 5% to 4.5%?"}
+    )
+
+    assert result["needs_calculation"] is True
+    assert "-0.50" in result["calculation_result"]
+
+
+def test_calculation_question_with_zero_old_value_is_handled_safely():
+    graph = build_graph()
+    result = graph.invoke({"question": "What is the percent change from 0 to 50?"})
+
+    assert result["needs_calculation"] is True
+    assert "could not be completed" in result["calculation_result"].lower()

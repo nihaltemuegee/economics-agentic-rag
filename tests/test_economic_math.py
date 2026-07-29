@@ -7,7 +7,7 @@ from src.tools.economic_math import (
     calculate_rule_of_72,
     inflation_rate_from_cpi,
     percent_change,
-    real_gdp_growth,
+    real_growth_rate,
     unemployment_rate_change,
     year_over_year_growth,
 )
@@ -54,34 +54,34 @@ def test_percent_change_rejects_zero_old_value():
 
 
 def test_year_over_year_growth():
-    assert year_over_year_growth(current_value=110, previous_value=100) == pytest.approx(10.0)
+    assert year_over_year_growth(previous_year=100, current_year=110) == pytest.approx(10.0)
 
 
 def test_year_over_year_growth_rejects_zero_previous_value():
     with pytest.raises(ValueError):
-        year_over_year_growth(current_value=50, previous_value=0)
+        year_over_year_growth(previous_year=0, current_year=50)
 
 
 def test_inflation_rate_from_cpi():
-    assert inflation_rate_from_cpi(current_cpi=306, previous_cpi=300) == pytest.approx(2.0)
+    assert inflation_rate_from_cpi(previous_cpi=300, current_cpi=306) == pytest.approx(2.0)
 
 
 def test_inflation_rate_from_cpi_rejects_zero_previous_cpi():
     with pytest.raises(ValueError):
-        inflation_rate_from_cpi(current_cpi=100, previous_cpi=0)
+        inflation_rate_from_cpi(previous_cpi=0, current_cpi=100)
 
 
-def test_real_gdp_growth():
-    assert real_gdp_growth(nominal_gdp_growth=5, inflation_rate=2) == pytest.approx(3.0)
+def test_real_growth_rate():
+    assert real_growth_rate(nominal_growth=5, inflation_rate=2) == pytest.approx(3.0)
 
 
-def test_real_gdp_growth_can_be_negative():
-    assert real_gdp_growth(nominal_gdp_growth=1, inflation_rate=4) == pytest.approx(-3.0)
+def test_real_growth_rate_can_be_negative():
+    assert real_growth_rate(nominal_growth=1, inflation_rate=4) == pytest.approx(-3.0)
 
 
 def test_unemployment_rate_change():
-    assert unemployment_rate_change(current_rate=4.5, previous_rate=4.0) == pytest.approx(0.5)
+    assert unemployment_rate_change(previous_rate=4.0, current_rate=4.5) == pytest.approx(0.5)
 
 
 def test_unemployment_rate_change_can_be_negative():
-    assert unemployment_rate_change(current_rate=3.8, previous_rate=4.2) == pytest.approx(-0.4)
+    assert unemployment_rate_change(previous_rate=4.2, current_rate=3.8) == pytest.approx(-0.4)

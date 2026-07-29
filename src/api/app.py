@@ -23,8 +23,8 @@ class QuestionResponse(BaseModel):
     answer: str
     query_type: str | None = None
     evidence: list[dict] = []
-    data_result: str | None = None
     calculation_result: str | None = None
+    data_result: str | None = None
     answer_valid: bool | None = None
 
 
@@ -41,7 +41,7 @@ def ask(request: QuestionRequest) -> QuestionResponse:
         answer=result.get("answer", "No answer generated."),
         query_type=result.get("query_type"),
         evidence=result.get("evidence", []),
-        data_result=result.get("data_result"),
         calculation_result=result.get("calculation_result"),
+        data_result=result.get("data_result"),
         answer_valid=result.get("answer_valid"),
     )
