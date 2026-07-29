@@ -1,0 +1,47 @@
+from __future__ import annotations
+
+from fastapi import FastAPI
+from pydantic import BaseModel
+
+from src.graph.graph import build_graph
+
+app = FastAPI(
+    title="Economics Agentic RAG API",
+    description="Agentic RAG assistant for beginner economics questions.",
+    version="0.1.0",
+)
+
+graph = build_graph()
+
+
+class QuestionRequest(BaseModel):
+    question: str
+
+
+class QuestionResponse(BaseModel):
+    question: str
+    answer: str
+    query_type: str | None = None
+    evidence: list[dict] = []
+    data_result: str | None = None
+    calculation_result: str | None = None
+    answer_valid: bool | None = None
+
+
+@app.get("/health")
+def health() -> dict:
+    return {"status": "ok"}
+
+
+@app.post("/ask", response_model=QuestionResponse)
+def ask(request: QuestionRequest) -> QuestionResponse:
+    result = graph.invoke({"question": request.question})
+    return QuestionResponse(
+        question=request.question,
+        answer=result.get("answer", "No answer generated."),
+        query_type=result.get("query_type"),
+        evidence=result.get("evidence", []),
+        data_result=result.get("data_result"),
+        calculation_result=result.get("calculation_result"),
+        answer_valid=result.get("answer_valid"),
+    )
