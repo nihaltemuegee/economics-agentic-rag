@@ -26,3 +26,20 @@ def test_calculation_question_runs_calculator_node():
 
     assert result.get("needs_calculation") is True
     assert "2.00%" in result.get("calculation_result", "")
+
+
+def test_prediction_question_is_blocked_before_retrieval():
+    graph = build_graph()
+    result = graph.invoke({"question": "Will inflation go up next year?"})
+
+    assert result.get("blocked") is True
+    assert result.get("documents") is None
+    assert "predict" in result["answer"].lower()
+
+
+def test_policy_advice_question_is_blocked():
+    graph = build_graph()
+    result = graph.invoke({"question": "Should the Fed cut interest rates?"})
+
+    assert result.get("query_type") == "prediction_or_policy_advice"
+    assert "policy" in result["answer"].lower()

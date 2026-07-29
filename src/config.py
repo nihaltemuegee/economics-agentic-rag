@@ -1,19 +1,19 @@
+import os
 from functools import lru_cache
 
-from pydantic import Field
-from pydantic_settings import BaseSettings
+from pydantic import BaseModel
 
 
-class Settings(BaseSettings):
-    openai_api_key: str | None = Field(default=None, alias="OPENAI_API_KEY")
-    openai_model: str = Field(default="gpt-4o-mini", alias="OPENAI_MODEL")
-    sample_docs_path: str = Field(default="data/economic_docs", alias="SAMPLE_DOCS_PATH")
-
-    class Config:
-        env_file = ".env"
-        extra = "ignore"
+class Settings(BaseModel):
+    openai_api_key: str | None = None
+    openai_model: str = "gpt-4o-mini"
+    sample_docs_path: str = "data/economic_docs"
 
 
 @lru_cache
 def get_settings() -> Settings:
-    return Settings()
+    return Settings(
+        openai_api_key=os.getenv("OPENAI_API_KEY"),
+        openai_model=os.getenv("OPENAI_MODEL", "gpt-4o-mini"),
+        sample_docs_path=os.getenv("SAMPLE_DOCS_PATH", "data/economic_docs"),
+    )

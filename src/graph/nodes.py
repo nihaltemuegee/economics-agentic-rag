@@ -4,10 +4,10 @@ import os
 import re
 from typing import Any
 
-from src.prompts import ECONOMICS_ANSWER_PROMPT, OUT_OF_SCOPE_RESPONSE
+from src.prompts import ECONOMICS_ANSWER_PROMPT, OUT_OF_SCOPE_RESPONSE, PREDICTION_POLICY_RESPONSE
 from src.rag.retriever import get_retriever
-from src.tools import world_bank
-from src.tools.econ_calculators import (
+from src.tools import economic_indicators
+from src.tools.economic_math import (
     calculate_gdp_per_capita,
     calculate_purchasing_power,
     calculate_real_interest_rate,
@@ -20,6 +20,19 @@ ECON_KEYWORDS = {
     "currency", "exchange rate", "central bank", "federal reserve", "economy",
     "economic", "market", "price", "wage", "tax", "deficit", "debt", "growth",
     "consumer", "producer", "labor", "capital", "purchasing power",
+}
+
+# Questions that ask the assistant to forecast the future or recommend a
+# policy stance are blocked before retrieval — the local knowledge base and
+# calculators can't ground an answer like that, so the assistant would just
+# be guessing.
+PREDICTION_POLICY_TERMS = {
+    "will inflation", "will gdp", "will unemployment", "will the economy",
+    "will there be a recession", "predict", "forecast", "what will happen",
+    "should the fed", "should the federal reserve", "should congress",
+    "should the government", "recommend a policy", "best policy",
+    "what policy should", "should interest rates be", "should rates be",
+    "next year's inflation", "future inflation rate", "next year's gdp",
 }
 
 
@@ -54,6 +67,14 @@ def classify_econ_topic(state: dict[str, Any]) -> dict[str, Any]:
 def route_query_type(state: dict[str, Any]) -> dict[str, Any]:
     question = state["question"].lower()
 
+    if any(term in question for term in PREDICTION_POLICY_TERMS):
+        return {
+            "query_type": "prediction_or_policy_advice",
+            "blocked": True,
+            "needs_data_lookup": False,
+            "needs_calculation": False,
+        }
+
     data_lookup_terms = {
         "inflation": ["inflation"],
         "unemployment": ["unemployment"],
@@ -76,6 +97,14 @@ def route_query_type(state: dict[str, Any]) -> dict[str, Any]:
         return {"query_type": "calculation", "needs_calculation": True, "needs_data_lookup": False}
 
     return {"query_type": "general_qa", "needs_data_lookup": False, "needs_calculation": False}
+
+
+def safety_response(state: dict[str, Any]) -> dict[str, Any]:
+    return {
+        "answer": PREDICTION_POLICY_RESPONSE,
+        "answer_valid": True,
+        "answer_status": ["Blocked: prediction or policy-advice request."],
+    }
 
 
 def retrieve_econ_docs(state: dict[str, Any]) -> dict[str, Any]:
@@ -118,10 +147,10 @@ def grade_documents(state: dict[str, Any]) -> dict[str, Any]:
 def economic_data_lookup(state: dict[str, Any]) -> dict[str, Any]:
     question = state["question"]
     indicator = state.get("data_indicator", "inflation")
-    country = world_bank.extract_country(question)
+    country = economic_indicators.extract_country(question)
 
     try:
-        result = world_bank.get_indicator(country, indicator)
+        result = economic_indicators.get_indicator(country, indicator)
         return {
             "data_result": (
                 f"{result['indicator']} for {result['country']} in {result['year']}: "

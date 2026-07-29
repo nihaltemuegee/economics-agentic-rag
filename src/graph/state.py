@@ -12,6 +12,7 @@ class EconomicsAgentState(TypedDict, total=False):
 
     econ_topic: bool
     query_type: str
+    blocked: bool
 
     needs_data_lookup: bool
     data_indicator: Optional[str]

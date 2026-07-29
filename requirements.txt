@@ -1,12 +1,6 @@
-# Minimal install: FastAPI backend + a keyword-based local retriever.
-# This avoids heavy binary packages (FAISS, pyarrow, etc.) so the project
-# runs on almost any machine with no extra setup.
-fastapi>=0.115.0
-uvicorn>=0.30.0
-pydantic>=2.7.0
-pydantic-settings>=2.3.0
-python-dotenv>=1.0.1
-requests>=2.32.0
-langchain-core>=0.3.0
-langgraph>=0.2.0
-pytest>=8.2.0
+fastapi
+uvicorn
+pydantic
+python-dotenv
+requests
+pytest

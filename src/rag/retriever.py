@@ -1,12 +1,19 @@
 from __future__ import annotations
 
 import re
+from dataclasses import dataclass, field
 from pathlib import Path
 from typing import List
 
-from langchain_core.documents import Document
-
 from src.config import get_settings
+
+
+@dataclass
+class Document:
+    """A retrieved chunk: its text plus where it came from."""
+
+    page_content: str
+    metadata: dict = field(default_factory=dict)
 
 
 class SimpleMarkdownRetriever:

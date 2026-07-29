@@ -1,6 +1,6 @@
 from __future__ import annotations
 
-from langgraph.graph import END, START, StateGraph
+from src.graph.engine import END, START, StateGraph
 
 from src.graph.nodes import (
     classify_econ_topic,
@@ -10,6 +10,7 @@ from src.graph.nodes import (
     grade_documents,
     retrieve_econ_docs,
     route_query_type,
+    safety_response,
     validate_answer,
     validate_question,
 )
@@ -22,6 +23,10 @@ def _valid_question_route(state: EconomicsAgentState) -> str:
 
 def _econ_topic_route(state: EconomicsAgentState) -> str:
     return "econ" if state.get("econ_topic") else "not_econ"
+
+
+def _blocked_route(state: EconomicsAgentState) -> str:
+    return "blocked" if state.get("blocked") else "continue"
 
 
 def _tool_route(state: EconomicsAgentState) -> str:
@@ -38,6 +43,7 @@ def build_graph():
     workflow.add_node("validate_question", validate_question)
     workflow.add_node("classify_econ_topic", classify_econ_topic)
     workflow.add_node("route_query_type", route_query_type)
+    workflow.add_node("safety_response", safety_response)
     workflow.add_node("retrieve_econ_docs", retrieve_econ_docs)
     workflow.add_node("grade_documents", grade_documents)
     workflow.add_node("economic_data_lookup", economic_data_lookup)
@@ -59,8 +65,14 @@ def build_graph():
         {"econ": "route_query_type", "not_econ": END},
     )
 
-    # Local document retrieval always runs first, before any tool call.
-    workflow.add_edge("route_query_type", "retrieve_econ_docs")
+    # Predictions and policy-advice requests are blocked before any retrieval
+    # or tool call. Otherwise, local document retrieval always runs first.
+    workflow.add_conditional_edges(
+        "route_query_type",
+        _blocked_route,
+        {"blocked": "safety_response", "continue": "retrieve_econ_docs"},
+    )
+    workflow.add_edge("safety_response", END)
     workflow.add_edge("retrieve_econ_docs", "grade_documents")
 
     workflow.add_conditional_edges(

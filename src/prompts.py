@@ -30,3 +30,10 @@ OUT_OF_SCOPE_RESPONSE = (
     "unemployment, interest rates, supply and demand, monetary policy, and trade. "
     "Please ask an economics-related question."
 ).strip()
+
+PREDICTION_POLICY_RESPONSE = (
+    "I can't predict future economic outcomes or recommend a policy stance — that would "
+    "go beyond what the retrieved material and calculators can actually support. "
+    "I can instead explain the relevant concepts, share the latest published data, or "
+    "walk through how economists reason about this kind of question."
+).strip()
