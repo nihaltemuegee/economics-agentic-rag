@@ -127,6 +127,8 @@ economics-agentic-rag/
 │       └── eval_questions.json    # 15 example questions with simple pass/fail expectations
 ├── evaluation/
 │   └── run_evaluation.py          # `python evaluation/run_evaluation.py`
+├── scripts/
+│   └── build_pinecone_index.py    # `python scripts/build_pinecone_index.py` (optional, needs Pinecone)
 ├── src/
 │   ├── api/
 │   │   └── app.py                 # FastAPI app: GET /health, POST /ask
@@ -136,7 +138,10 @@ economics-agentic-rag/
 │   │   ├── nodes.py               # Node functions (validate, classify, retrieve, calculate, look up, generate, ...)
 │   │   └── graph.py               # Graph wiring
 │   ├── rag/
-│   │   └── retriever.py           # Keyword-overlap local document retriever
+│   │   ├── retriever.py           # Keyword-overlap local retriever + get_retriever() backend selector
+│   │   ├── chunking.py            # Markdown -> ~500-800 char chunks (optional vector-search prep)
+│   │   ├── embeddings.py          # OpenAI embedding calls + VECTOR_BACKEND config validation (optional)
+│   │   └── pinecone_store.py      # Pinecone index build/query + PineconeRetriever (optional)
 │   ├── tools/
 │   │   ├── economic_math.py       # Pure-Python economics formulas
 │   │   ├── world_bank.py          # Live indicators from the World Bank Open Data API
@@ -150,12 +155,16 @@ economics-agentic-rag/
 │   ├── test_world_bank.py
 │   ├── test_fred.py
 │   ├── test_chart_utils.py
+│   ├── test_chunking.py
+│   ├── test_embeddings.py
+│   ├── test_pinecone_store.py
 │   ├── test_run_evaluation.py
 │   └── test_graph.py
 ├── .env.example
 ├── .gitignore
 ├── LICENSE
-└── requirements.txt
+├── requirements.txt
+└── requirements-vector.txt        # Optional: chromadb, openai, pinecone, python-dotenv
 ```
 
 ---
@@ -168,13 +177,14 @@ economics-agentic-rag/
 | API framework | [FastAPI](https://fastapi.tiangolo.com/) + [Uvicorn](https://www.uvicorn.org/) |
 | Data validation | [Pydantic](https://docs.pydantic.dev/) |
 | Agent workflow | Hand-rolled, LangGraph-style state graph ([src/graph/engine.py](src/graph/engine.py)) |
-| Retrieval | Keyword-overlap search over local Markdown files — no vector database |
+| Retrieval | Keyword-overlap search over local Markdown files by default — no vector database required |
+| Vector search (optional) | OpenAI embeddings + [Pinecone](https://www.pinecone.io/) via `requests`-based SDKs, opt-in via `VECTOR_BACKEND=pinecone` — see [requirements-vector.txt](requirements-vector.txt) and [Data sources](#11-data-sources) |
 | Live data | [World Bank Open Data API](https://data.worldbank.org/) via `requests` (no API key); [FRED API](https://fred.stlouisfed.org/) via `requests` (free API key required) |
 | Answer generation | Template-based by default; optional OpenAI model via `langchain_openai` |
-| Testing | `pytest`, with the World Bank and FRED APIs mocked in tests (no live calls) |
+| Testing | `pytest`, with the World Bank, FRED, and Pinecone/OpenAI-embedding calls all mocked in tests (no live calls) |
 | Config | `.env` file via `python-dotenv` |
 
-**Explicitly not used (yet):** LangChain, LangGraph (the package), FAISS or any vector database, pyarrow, Streamlit, a persistent database, Docker. See [Roadmap](#13-roadmap) for when these might be added.
+**Explicitly not used (yet):** LangChain, LangGraph (the package), FAISS, ChromaDB (accepted by config, not implemented), pyarrow, Streamlit, a persistent database, Docker. Pinecone *is* supported, but strictly opt-in — see [Data sources](#11-data-sources). See [Roadmap](#13-roadmap) for when the rest might be added.
 
 ---
 
@@ -412,6 +422,30 @@ More real, captured request/response pairs — including a policy explanation, a
 
 - **Chart payloads** ([src/tools/chart_utils.py](src/tools/chart_utils.py)) — no charting library involved, just `build_line_chart_payload(title, x_values, y_values, y_label=None, source=None)` shaping parallel x/y lists into a small JSON-ready dict: `{"type": "line", "title": ..., "x": [...], "y": [...], "y_label": ..., "source": ...}`. `world_bank_lookup` and `fred_lookup` in `src/graph/nodes.py` both call it automatically and set the response's `chart` field — see the [chart-ready example](#10-example-api-questions) above and the [Limitations](#14-limitations) note on when it's `null`.
 
+- **Vector search (optional, opt-in)** — an alternative to the default keyword retriever ([Model description](#2-model-description)), selected by `VECTOR_BACKEND` in `.env`. Install the extra dependencies first:
+
+  ```bash
+  pip install -r requirements.txt -r requirements-vector.txt
+  ```
+
+  Three pieces make this up:
+
+  - [src/rag/chunking.py](src/rag/chunking.py) — `load_and_chunk_documents(docs_path)` splits `data/economic_docs/*.md` into ~500-800 character chunks (splitting on `## ` sections, then paragraphs, then sentences for anything still oversized), returning `[{"id", "text", "metadata": {"source", "chunk_id", "title"}}, ...]`. No embedding, no vector store — pure text prep, so it's also useful on its own.
+  - [src/rag/embeddings.py](src/rag/embeddings.py) — `get_openai_embedding(text)` and the batched `embed_texts(texts)`, using `OPENAI_API_KEY` and `OPENAI_EMBEDDING_MODEL` (default `text-embedding-3-small`). Both raise a clear `ValueError` immediately — before any network call — if the key is missing, empty, or still the `.env.example` placeholder.
+  - [src/rag/pinecone_store.py](src/rag/pinecone_store.py) — everything Pinecone-specific: `create_pinecone_index_if_needed()`, `build_pinecone_index()` (chunk → embed → upsert, in one call), `query_pinecone(query, top_k=5)`, and `PineconeRetriever` (same `.invoke(query) -> list[Document]` interface as the keyword retriever). Uses `PINECONE_API_KEY`, `PINECONE_INDEX_NAME`, `PINECONE_CLOUD`, `PINECONE_REGION`.
+
+  To actually use it:
+
+  ```bash
+  # .env: set a real PINECONE_API_KEY and OPENAI_API_KEY, and VECTOR_BACKEND=pinecone
+  python scripts/build_pinecone_index.py   # one-time (or on-demand) index build
+  uvicorn app.main:app --reload            # /ask now retrieves from Pinecone
+  ```
+
+  Every function here follows the same graceful-error convention as `world_bank.py`/`fred.py`: a missing/placeholder key or a failed API call never raises past these boundaries. `create_pinecone_index_if_needed()`/`build_pinecone_index()`/`query_pinecone()` return `{"error": "..."}` (or `None`/normal data on success); `PineconeRetriever.invoke()` goes one step further and turns that error into a single `Document` whose text *is* the error message — so a misconfigured Pinecone setup shows up clearly in the `/ask` response's `answer` and `evidence`, exactly like a FRED or World Bank failure does, instead of crashing the request or silently falling back to local documents.
+
+  `VECTOR_BACKEND=chroma` is accepted by config validation but has no retriever implementation yet — `get_retriever()` falls back to the keyword retriever for `"chroma"` (and any other unrecognized value) exactly as it does for the default `"keyword"`, so setting it doesn't break anything, it just doesn't do anything different yet either.
+
 ---
 
 ## 12. Evaluation
@@ -471,6 +505,8 @@ even without a real FRED key.
 - [x] FRED API tool (`src/tools/fred.py`), wired into the agent as the `fred_time_series` query type
 - [x] Chart-ready JSON output for single-series time-series answers (`src/tools/chart_utils.py`)
 - [ ] Multi-series chart support for `country_comparison` (currently `chart` is always `null` for two-country questions)
+- [x] Optional vector search: chunking (`src/rag/chunking.py`), OpenAI embeddings (`src/rag/embeddings.py`), and Pinecone (`src/rag/pinecone_store.py`, `scripts/build_pinecone_index.py`) — opt-in via `VECTOR_BACKEND=pinecone`
+- [ ] Chroma retriever (`VECTOR_BACKEND=chroma` is accepted by config validation but has no implementation yet — falls back to keyword)
 - [ ] Swap `SimpleMarkdownRetriever` for a FAISS or other vector-store retriever once the document set grows
 - [ ] Swap `src/graph/engine.py` for the real `langgraph` package once persistence, streaming, or checkpointing is needed
 - [ ] Add more countries and indicators to `src/tools/world_bank.py`
@@ -491,6 +527,7 @@ even without a real FRED key.
 - **`data_result` is a different shape depending on the source.** World Bank fills it with a formatted string; FRED fills it with a dict (`{"source": "FRED", ...}`). A consumer of the API needs to branch on `query_type` (or check `isinstance`) to know which to expect.
 - **`chart` only ever holds a single line.** It's `null` for a `country_comparison` question (two countries — no multi-series support yet), for a single most-recent-value lookup (one point isn't a series), and for any World Bank or FRED error, including a missing/placeholder `FRED_API_KEY`.
 - **The evaluation set is small and structural, not semantic.** 15 examples check *shape* (did the right query_type/blocked/evidence/chart come back?), not whether the generated answer text is actually good — it can't catch a well-classified question that gets a wrong or unhelpful answer. It also isn't run in CI yet, and the World Bank/FRED questions in it make live network calls.
+- **Vector search is opt-in and unused by default.** The keyword retriever is still what `/ask` actually uses unless you explicitly set `VECTOR_BACKEND=pinecone` and run `scripts/build_pinecone_index.py`. `VECTOR_BACKEND=chroma` is accepted by config validation but has no retriever behind it yet. Pinecone retrieval also isn't semantic-quality-tested — only its plumbing (config, chunking, embedding calls, error handling) is covered by tests; nothing verifies retrieved chunks are actually more relevant than the keyword retriever's.
 - **No conversation memory.** Each `/ask` call is stateless; there's no multi-turn context or session history.
 - **No auth, rate limiting, or persistence.** This is a portfolio/demo API, not a production service.
 - **Optional LLM path is unverified end-to-end.** The `langchain_openai` integration is written defensively (falls back on any error) but isn't covered by automated tests, since it requires a paid API key.

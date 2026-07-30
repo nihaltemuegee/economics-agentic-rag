@@ -16,6 +16,13 @@ class Settings(BaseModel):
     openai_embedding_model: str = "text-embedding-3-small"
     vector_backend: str = "keyword"
 
+    # Pinecone (optional, only used when vector_backend == "pinecone" — see
+    # src/rag/pinecone_store.py).
+    pinecone_api_key: str | None = None
+    pinecone_index_name: str = "economics-agentic-rag"
+    pinecone_cloud: str = "aws"
+    pinecone_region: str = "us-east-1"
+
 
 @lru_cache
 def get_settings() -> Settings:
@@ -26,4 +33,8 @@ def get_settings() -> Settings:
         embedding_provider=os.getenv("EMBEDDING_PROVIDER", "openai"),
         openai_embedding_model=os.getenv("OPENAI_EMBEDDING_MODEL", "text-embedding-3-small"),
         vector_backend=os.getenv("VECTOR_BACKEND", "keyword"),
+        pinecone_api_key=os.getenv("PINECONE_API_KEY"),
+        pinecone_index_name=os.getenv("PINECONE_INDEX_NAME", "economics-agentic-rag"),
+        pinecone_cloud=os.getenv("PINECONE_CLOUD", "aws"),
+        pinecone_region=os.getenv("PINECONE_REGION", "us-east-1"),
     )

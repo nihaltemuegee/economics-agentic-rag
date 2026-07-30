@@ -58,6 +58,14 @@ Work through these in order. Do not start a version until the prior one is confi
 - [x] **V5** — Charts / time-series output
 - [x] **V6** — Evaluation system
 - [x] **V7** — GitHub-ready final project
+- [x] **V8** — Vector-search foundation: chunking (`src/rag/chunking.py`) and OpenAI
+      embedding calls + `VECTOR_BACKEND`/`EMBEDDING_PROVIDER` config validation
+      (`src/rag/embeddings.py`). Not explicitly numbered "V8" when it was built —
+      the user's own numbering jumped straight to "Version 9" for Pinecone, implying
+      this work is what they consider V8. No retriever used any of this yet.
+- [x] **V9** — Pinecone cloud vector search (`src/rag/pinecone_store.py`,
+      `scripts/build_pinecone_index.py`), wired into `get_retriever()` behind
+      `VECTOR_BACKEND=pinecone`
 
 V1 is built and verified (`pytest` passes, `/health` and `/ask` work end to end, and the
 classifier correctly routes `concept_explanation`, `country_comparison`, `time_series`,
@@ -219,6 +227,50 @@ check-ignore -v .env` confirms the current `.gitignore` actually matches it. Not
 (`xcrun: invalid active developer path`) — `/usr/local/bin/git` (Homebrew) is what actually
 works here. If `git` commands fail with an xcrun error in a future session, try the
 Homebrew path directly rather than assuming git itself is unavailable.
+
+V8/V9 (vector search + Pinecone) are built and verified. Key structural decisions, in case a
+future version (Chroma, or anything else touching retrieval) needs to follow the same shape:
+
+- **`get_retriever()`** (`src/rag/retriever.py`) branches only on `settings.vector_backend ==
+  "pinecone"`. Every other value — `"keyword"` (default), `"chroma"` (config-valid but no
+  retriever exists), or anything unrecognized — falls back to `SimpleMarkdownRetriever`
+  exactly as before. This was a deliberate choice when V9 shipped: before V9, `get_retriever()`
+  ignored `vector_backend` entirely, so `VECTOR_BACKEND=chroma` already silently did nothing
+  different from `"keyword"` — the fallback preserves that exact (accidental but load-bearing)
+  behavior rather than "fixing" it into a hard error, since nothing asked for that and it would
+  be a behavior change with no spec behind it.
+- **Circular import, and how it's avoided**: `src/rag/pinecone_store.py` imports `Document`
+  from `src/rag/retriever.py` (reusing the one canonical Document type across the whole `rag`
+  package, rather than redefining it). That means `retriever.py` cannot import
+  `pinecone_store.py` at module level — `get_retriever()` does `from src.rag.pinecone_store
+  import PineconeRetriever` *inside* the function body, deferred until a request actually asks
+  for it. If Chroma gets built the same way (a `ChromaRetriever` reusing `Document`), wire it
+  into `get_retriever()` with the same lazy-import pattern.
+- **Error surfacing without touching the graph**: `PineconeRetriever.invoke()` never raises and
+  never returns an empty list on failure — it returns a single `Document` whose `page_content`
+  *is* the clear error message (`metadata={"source": "pinecone_error", ...}`). That's what lets
+  a missing `PINECONE_API_KEY` flow all the way through `retrieve_econ_docs()` →
+  `grade_documents()` → `generate_answer()` and show up in the final `/ask` response's `answer`
+  and `evidence`, with **zero changes to any of those three existing functions**. Verified live:
+  server started with `VECTOR_BACKEND=pinecone` and no key configured, `/ask` returned 200 with
+  the error text in both `answer` and `evidence[0].preview`, not a 500.
+- **`query_pinecone()`/`build_pinecone_index()`/`create_pinecone_index_if_needed()`** all follow
+  the world_bank.py/fred.py dict-with-`"error"`-key convention (never raise), same reasoning as
+  `fred_lookup()`. The one exception is the private `_get_pinecone_client()` helper, which does
+  raise `ValueError` — but every public function wraps its call in `try/except Exception`, so
+  the raise never escapes past this module's public API.
+- **Testing an optional dependency that happens to be installed here**: both `openai` (2.50.0)
+  and `pinecone` (9.1.0) are actually installed in this `.venv`, but neither is in the base
+  `requirements.txt` — only `requirements-vector.txt`. Tests that need to mock a real
+  API call use `pytest.importorskip("pinecone")` (see `tests/test_pinecone_store.py`,
+  `tests/test_embeddings.py`) so they'd skip, not fail, in an environment without the optional
+  package — the missing-key tests, which are the actually-required behavior, run
+  unconditionally either way, matching the pattern already established in V8.
+- **README**: `embeddings.py` and `chunking.py` had never been documented at all before this
+  version (an oversight from when they were built) — V9's README pass covers all three
+  (`chunking.py`, `embeddings.py`, `pinecone_store.py`) together under one "Vector search
+  (optional, opt-in)" bullet in Data sources, not just Pinecone in isolation, so a reader isn't
+  confused by Pinecone referencing config/concepts that were never introduced.
 
 ## How to work on a version
 

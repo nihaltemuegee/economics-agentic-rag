@@ -56,6 +56,23 @@ class SimpleMarkdownRetriever:
         return [doc for _, doc in scored[:5]] or self.documents[:3]
 
 
-def get_retriever() -> SimpleMarkdownRetriever:
+def get_retriever():
+    """Return the retriever selected by VECTOR_BACKEND.
+
+    Only "pinecone" gets special handling — everything else (the default
+    "keyword", "chroma" — not implemented yet — or any other value) falls
+    back to the keyword retriever exactly as before, so neither of those
+    change behavior at all.
+
+    The import of PineconeRetriever is deliberately lazy: src/rag/pinecone_store.py
+    imports Document from this module, so importing it back at module level
+    here would be a circular import. Deferring it to call time (this
+    function only runs per-request, not at import time) breaks the cycle.
+    """
     settings = get_settings()
+    if settings.vector_backend == "pinecone":
+        from src.rag.pinecone_store import PineconeRetriever
+
+        return PineconeRetriever()
+
     return SimpleMarkdownRetriever(settings.sample_docs_path)
