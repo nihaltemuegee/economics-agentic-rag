@@ -4,6 +4,8 @@ A beginner-friendly, GitHub-ready portfolio project for an **economics education
 
 Ask it about GDP, inflation, unemployment, interest rates, supply and demand, monetary and fiscal policy, or trade, and it answers using retrieved documents, live World Bank data, or a calculator — never a guess. It explicitly refuses to forecast the economy or recommend a policy stance.
 
+*New here? [docs/project_summary.md](docs/project_summary.md) is a shorter, plain-language explanation of what this project is and why it exists. This README is the full technical reference.*
+
 ---
 
 ## 1. Project overview
@@ -84,17 +86,33 @@ The graph is defined in [src/graph/graph.py](src/graph/graph.py) using a hand-ro
 5. **Look up a FRED series if the question mentions FRED, or names a FRED-native series (unemployment rate, CPI, federal funds rate, ...) with no other country named** — skips local retrieval, since the answer is a specific US data point. If `FRED_API_KEY` isn't set, or the API call fails, `data_result` gets a clear `{"source": "FRED", "error": ..., "series_id": ...}` instead of silently falling back to local RAG.
 6. **Retrieve relevant economics document chunks** — a keyword-overlap search over `data/economic_docs/`, for every question that isn't refused or answered purely by calculation or a FRED lookup.
 7. **Look up live World Bank data for country/time-series questions** — `country_comparison` and `time_series` questions also call the World Bank Open Data API for a real, current number.
-8. **Build a chart payload for single-series time-series data** — a `time_series` (single country) or `fred_time_series` question with 2+ data points gets a JSON-ready line chart in the `chart` field of the response (see [Charts](#9-example-api-questions)). `country_comparison` (two countries) and single-value lookups don't get one — a single line can't fairly represent two countries, and one point isn't a series.
+8. **Build a chart payload for single-series time-series data** — a `time_series` (single country) or `fred_time_series` question with 2+ data points gets a JSON-ready line chart in the `chart` field of the response (see [Charts](#10-example-api-questions)). `country_comparison` (two countries) and single-value lookups don't get one — a single line can't fairly represent two countries, and one point isn't a series.
 9. **Generate a grounded answer** — built from the retrieved context plus any live data or calculation results.
 
 ---
 
-## 5. Folder structure
+## 5. Features
+
+- **Conceptual Q&A grounded in local documents** — GDP, inflation, unemployment, interest rates, supply and demand, monetary policy, fiscal policy, and trade/exchange rates, answered from [data/economic_docs/](data/economic_docs/), never from unsourced model memory.
+- **Live World Bank data** for ~18 countries — a single figure, a full time series, or a two-country comparison, with no API key required.
+- **Live FRED data** for US-specific series — CPI, unemployment rate, federal funds rate, GDP — given a free `FRED_API_KEY`.
+- **Built-in calculators** — real growth rate, year-over-year growth, inflation from CPI, unemployment rate change, percent change — triggered straight from a plain-English question that names the calculation and gives numbers.
+- **Chart-ready JSON output** for single-series time-series answers, so a frontend can plot the response with no extra parsing.
+- **Guardrails against unsafe requests** — forecasts and policy recommendations are refused with an explanation, before any retrieval or tool call.
+- **Runs fully offline by default** — aside from the World Bank/FRED calls, everything is template-based Python; an LLM is optional, not required.
+- **A small evaluation harness** ([evaluation/run_evaluation.py](evaluation/run_evaluation.py)) to sanity-check the agent's behavior after a change.
+
+---
+
+## 6. Folder structure
 
 ```text
 economics-agentic-rag/
 ├── app/
 │   └── main.py                    # `uvicorn app.main:app --reload`
+├── docs/
+│   ├── project_summary.md         # Plain-language "explain it to a friend" overview
+│   └── api_examples.md            # A bigger set of real request/response examples
 ├── data/
 │   ├── economic_docs/
 │   │   ├── gdp_growth.md
@@ -135,12 +153,14 @@ economics-agentic-rag/
 │   ├── test_run_evaluation.py
 │   └── test_graph.py
 ├── .env.example
+├── .gitignore
+├── LICENSE
 └── requirements.txt
 ```
 
 ---
 
-## 6. Tech stack
+## 7. Tech stack
 
 | Layer | Choice |
 |---|---|
@@ -154,11 +174,11 @@ economics-agentic-rag/
 | Testing | `pytest`, with the World Bank and FRED APIs mocked in tests (no live calls) |
 | Config | `.env` file via `python-dotenv` |
 
-**Explicitly not used (yet):** LangChain, LangGraph (the package), FAISS or any vector database, pyarrow, Streamlit, a persistent database, Docker. See [Roadmap](#12-roadmap) for when these might be added.
+**Explicitly not used (yet):** LangChain, LangGraph (the package), FAISS or any vector database, pyarrow, Streamlit, a persistent database, Docker. See [Roadmap](#13-roadmap) for when these might be added.
 
 ---
 
-## 7. Installation
+## 8. Installation
 
 ```bash
 git clone <this-repo-url>
@@ -188,7 +208,7 @@ Adding a `FRED_API_KEY` to `.env` is also optional. Without one — or with the 
 
 ---
 
-## 8. How to run
+## 9. How to run
 
 **Start the API:**
 
@@ -220,13 +240,13 @@ python evaluation/run_evaluation.py
 
 This runs 15 fixed example questions straight through the agent (no server needed) and
 checks each answer against simple per-question expectations — see
-[Evaluation](#11-evaluation) below. Unlike `pytest`, this makes real calls to the World Bank
+[Evaluation](#12-evaluation) below. Unlike `pytest`, this makes real calls to the World Bank
 and FRED APIs, so it needs network access, and the FRED questions' results depend on whether
 `FRED_API_KEY` is configured.
 
 ---
 
-## 9. Example API questions
+## 10. Example API questions
 
 ```text
 What is inflation?
@@ -352,9 +372,11 @@ curl -X POST http://127.0.0.1:8000/ask \
 
 Questions like *"Will inflation go up next year?"* or *"Should the Fed cut rates?"* are classified as `unsafe_prediction` and answered with an explanation of why the assistant won't guess, instead of a fabricated forecast.
 
+More real, captured request/response pairs — including a policy explanation, a refused policy *recommendation*, and a calculation's division-by-zero handling — are in [docs/api_examples.md](docs/api_examples.md).
+
 ---
 
-## 10. Data sources
+## 11. Data sources
 
 - **Local knowledge base** — eight short, original Markdown explainers in [data/economic_docs/](data/economic_docs/) covering GDP, inflation, unemployment, interest rates, supply and demand, monetary policy, fiscal policy, and trade/exchange rates. These are hand-written for this project, not scraped.
 - **World Bank Open Data API** ([src/tools/world_bank.py](src/tools/world_bank.py)) — free, no API key required. `fetch_world_bank_indicator(country_code, indicator_code, start_year=None, end_year=None)` returns a plain Python dict (never a DataFrame):
@@ -374,7 +396,7 @@ Questions like *"Will inflation go up next year?"* or *"Should the Fed cut rates
 
   Four common indicators are available as constants — `GDP_CURRENT_USD`, `GDP_GROWTH`, `INFLATION`, `UNEMPLOYMENT` — but `fetch_world_bank_indicator` isn't limited to those; pass any World Bank indicator code, e.g. `"NY.GDP.PCAP.CD"` (GDP per capita). See the full catalog at [data.worldbank.org/indicator](https://data.worldbank.org/indicator). On any failure (network error, bad country/indicator code, no published data), the function returns a dict with an `"error"` key instead of raising, so the agent can report the problem instead of crashing.
 
-- **FRED API** ([src/tools/fred.py](src/tools/fred.py)) — free, but requires a `FRED_API_KEY` in `.env` (see [Installation](#7-installation)). `fetch_fred_series(series_id, start_date=None, end_date=None)` returns a plain Python dict with a clean list of observations:
+- **FRED API** ([src/tools/fred.py](src/tools/fred.py)) — free, but requires a `FRED_API_KEY` in `.env` (see [Installation](#8-installation)). `fetch_fred_series(series_id, start_date=None, end_date=None)` returns a plain Python dict with a clean list of observations:
 
   ```python
   from src.tools.fred import fetch_fred_series, UNRATE
@@ -388,11 +410,11 @@ Questions like *"Will inflation go up next year?"* or *"Should the Fed cut rates
 
   The agent calls this automatically for `fred_time_series` questions (see [Architecture](#4-architecture)) — a question that mentions "FRED", or names a FRED-native series like "unemployment rate", "CPI", or "federal funds rate" with no other country in it. Unlike World Bank's `data_result` (a formatted string), FRED's `data_result` is a structured dict, e.g. `{"source": "FRED", "series_id": "UNRATE", "observations": [...]}` on success, or `{"source": "FRED", "error": "...", "series_id": "UNRATE"}` if `FRED_API_KEY` is missing or the call fails — never a silent fallback to local documents.
 
-- **Chart payloads** ([src/tools/chart_utils.py](src/tools/chart_utils.py)) — no charting library involved, just `build_line_chart_payload(title, x_values, y_values, y_label=None, source=None)` shaping parallel x/y lists into a small JSON-ready dict: `{"type": "line", "title": ..., "x": [...], "y": [...], "y_label": ..., "source": ...}`. `world_bank_lookup` and `fred_lookup` in `src/graph/nodes.py` both call it automatically and set the response's `chart` field — see the [chart-ready example](#9-example-api-questions) above and the [Limitations](#13-limitations) note on when it's `null`.
+- **Chart payloads** ([src/tools/chart_utils.py](src/tools/chart_utils.py)) — no charting library involved, just `build_line_chart_payload(title, x_values, y_values, y_label=None, source=None)` shaping parallel x/y lists into a small JSON-ready dict: `{"type": "line", "title": ..., "x": [...], "y": [...], "y_label": ..., "source": ...}`. `world_bank_lookup` and `fred_lookup` in `src/graph/nodes.py` both call it automatically and set the response's `chart` field — see the [chart-ready example](#10-example-api-questions) above and the [Limitations](#14-limitations) note on when it's `null`.
 
 ---
 
-## 11. Evaluation
+## 12. Evaluation
 
 [evaluation/run_evaluation.py](evaluation/run_evaluation.py) runs the agent against
 [data/evaluation/eval_questions.json](data/evaluation/eval_questions.json) — 15 fixed
@@ -432,7 +454,7 @@ The script prints total questions, passed, failed, and a percentage score, then 
 example with `PASS`/`FAIL` and, for failures, exactly which check(s) didn't hold. It exits
 with status `1` if anything failed (`0` otherwise), so it can be wired into CI later.
 
-Unlike `pytest` — which mocks `requests.get` everywhere, per [Tech stack](#6-tech-stack) —
+Unlike `pytest` — which mocks `requests.get` everywhere, per [Tech stack](#7-tech-stack) —
 this script calls the *real* `world_bank_lookup` and `fred_lookup` nodes, which make real
 network calls. Running it needs internet access, and the two `fred_data` questions will only
 fully succeed if a real `FRED_API_KEY` is configured; with a missing or placeholder key
@@ -442,7 +464,7 @@ even without a real FRED key.
 
 ---
 
-## 12. Roadmap
+## 13. Roadmap
 
 - [x] Economic calculation tools (`src/tools/economic_math.py`)
 - [x] World Bank Open Data tool (`src/tools/world_bank.py`)
@@ -460,7 +482,7 @@ even without a real FRED key.
 
 ---
 
-## 13. Limitations
+## 14. Limitations
 
 - **Retrieval is keyword-overlap, not semantic search.** Paraphrased or indirectly-worded questions may retrieve weaker matches than a true embedding-based retriever would.
 - **Small, curated document set.** Eight topics is enough to demonstrate the pipeline, not to cover economics comprehensively.
@@ -473,3 +495,9 @@ even without a real FRED key.
 - **No auth, rate limiting, or persistence.** This is a portfolio/demo API, not a production service.
 - **Optional LLM path is unverified end-to-end.** The `langchain_openai` integration is written defensively (falls back on any error) but isn't covered by automated tests, since it requires a paid API key.
 - **Not financial, investment, or policy advice.** This is an educational project; do not use it as the basis for real economic or financial decisions.
+
+---
+
+## License
+
+[MIT](LICENSE) — see the [LICENSE](LICENSE) file for the full text.

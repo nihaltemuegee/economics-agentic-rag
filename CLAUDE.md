@@ -57,7 +57,7 @@ Work through these in order. Do not start a version until the prior one is confi
 - [x] **V4** — FRED API tool
 - [x] **V5** — Charts / time-series output
 - [x] **V6** — Evaluation system
-- [ ] **V7** — GitHub-ready final project
+- [x] **V7** — GitHub-ready final project
 
 V1 is built and verified (`pytest` passes, `/health` and `/ask` work end to end, and the
 classifier correctly routes `concept_explanation`, `country_comparison`, `time_series`,
@@ -199,6 +199,26 @@ smoke test. If you add new eval questions or checks, prefer extending
 `test_run_evaluation.py`'s stub-based tests over trying to mock World Bank/FRED network calls
 inside a `run_evaluation()` test — that's more setup for less signal than testing
 `evaluate_one()` directly.
+
+V7 is built and verified. `README.md` gained a "Features" section (renumbering every section
+from 6 onward — all internal `(#N-slug)` anchors were updated to match, and verified against
+the actual headers) plus a License section at the end; `LICENSE` (MIT, with `[Your Name]` as
+a placeholder copyright holder — **the user needs to fill this in themselves**, since there's
+no reliable way to know their real legal name); `.gitignore` was expanded from 6 lines to a
+fuller standard-Python set (build artifacts, IDE folders, coverage/lint caches, multiple env
+file patterns); `docs/project_summary.md` (plain-language overview, deliberately different
+tone/audience from the README) and `docs/api_examples.md` (every example captured from a
+real running server via `curl`, not hand-written, to guarantee accuracy) were added and
+linked from the README.
+
+**Verified no secrets are committed:** `/usr/local/bin/git ls-files | grep env` shows only
+`.env.example` tracked, never `.env`; `git log --all -p | grep` across the full history found
+no real-looking API key ever committed, only the `.env.example` placeholder; `git
+check-ignore -v .env` confirms the current `.gitignore` actually matches it. Note:
+`/usr/bin/git` (the Xcode Command Line Tools stub) is broken in this environment
+(`xcrun: invalid active developer path`) — `/usr/local/bin/git` (Homebrew) is what actually
+works here. If `git` commands fail with an xcrun error in a future session, try the
+Homebrew path directly rather than assuming git itself is unavailable.
 
 ## How to work on a version
 
