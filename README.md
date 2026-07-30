@@ -45,8 +45,8 @@ User question
 Validate question
    |
    v
-Classify into one of six types:
-  concept_explanation, country_comparison, time_series,
+Classify into one of seven types:
+  concept_explanation, country_comparison, time_series, fred_time_series,
   policy_question, unsafe_prediction, unknown
    |
    +--> unsafe_prediction --> canned refusal --> END
@@ -54,6 +54,9 @@ Classify into one of six types:
    |
    +--> names a calculation + gives numbers?
    |       --> Calculator (economic_math.py) --> Generate answer
+   |
+   +--> mentions FRED, or a FRED-native series with no other country named?
+   |       --> FRED lookup (fred.py) --> Generate answer
    |
    v (concept_explanation / policy_question / country_comparison / time_series)
 Retrieve local documents (keyword-overlap retriever)
@@ -75,12 +78,13 @@ The graph is defined in [src/graph/graph.py](src/graph/graph.py) using a hand-ro
 **Pipeline steps:**
 
 1. **Validate the question** — reject empty input or obvious prompt-injection attempts.
-2. **Classify the question** — `concept_explanation`, `country_comparison`, `time_series`, `policy_question`, `unsafe_prediction`, or `unknown` (off-topic), using simple keyword rules.
+2. **Classify the question** — `concept_explanation`, `country_comparison`, `time_series`, `fred_time_series`, `policy_question`, `unsafe_prediction`, or `unknown` (off-topic), using simple keyword rules.
 3. **Refuse unsafe requests** — forecasts ("will inflation go up?") and policy recommendations ("should the Fed cut rates?") are stopped before any retrieval or tool call, with an explanation instead of a guess.
 4. **Run a calculation, if the question names one and gives numbers** — real growth rate, year-over-year growth, inflation from CPI, unemployment rate change, or percent change — independent of the classification above, since a calculation can accompany any in-scope question.
-5. **Retrieve relevant economics document chunks** — a keyword-overlap search over `data/economic_docs/`, for every question that isn't refused or answered purely by calculation.
-6. **Look up live World Bank data for country/time-series questions** — `country_comparison` and `time_series` questions also call the World Bank Open Data API for a real, current number.
-7. **Generate a grounded answer** — built from the retrieved context plus any live data or calculation results.
+5. **Look up a FRED series if the question mentions FRED, or names a FRED-native series (unemployment rate, CPI, federal funds rate, ...) with no other country named** — skips local retrieval, since the answer is a specific US data point. If `FRED_API_KEY` isn't set, or the API call fails, `data_result` gets a clear `{"source": "FRED", "error": ..., "series_id": ...}` instead of silently falling back to local RAG.
+6. **Retrieve relevant economics document chunks** — a keyword-overlap search over `data/economic_docs/`, for every question that isn't refused or answered purely by calculation or a FRED lookup.
+7. **Look up live World Bank data for country/time-series questions** — `country_comparison` and `time_series` questions also call the World Bank Open Data API for a real, current number.
+8. **Generate a grounded answer** — built from the retrieved context plus any live data or calculation results.
 
 ---
 
@@ -112,13 +116,15 @@ economics-agentic-rag/
 │   │   └── retriever.py           # Keyword-overlap local document retriever
 │   ├── tools/
 │   │   ├── economic_math.py       # Pure-Python economics formulas
-│   │   └── world_bank.py          # Live indicators from the World Bank Open Data API
+│   │   ├── world_bank.py          # Live indicators from the World Bank Open Data API
+│   │   └── fred.py                # Live series from the FRED API (needs FRED_API_KEY)
 │   ├── config.py                  # Settings (env vars)
 │   └── prompts.py                 # LLM prompt template + canned responses
 ├── tests/
 │   ├── test_retriever.py
 │   ├── test_economic_math.py
 │   ├── test_world_bank.py
+│   ├── test_fred.py
 │   └── test_graph.py
 ├── .env.example
 └── requirements.txt
@@ -135,9 +141,9 @@ economics-agentic-rag/
 | Data validation | [Pydantic](https://docs.pydantic.dev/) |
 | Agent workflow | Hand-rolled, LangGraph-style state graph ([src/graph/engine.py](src/graph/engine.py)) |
 | Retrieval | Keyword-overlap search over local Markdown files — no vector database |
-| Live data | [World Bank Open Data API](https://data.worldbank.org/) via `requests` (no API key) |
+| Live data | [World Bank Open Data API](https://data.worldbank.org/) via `requests` (no API key); [FRED API](https://fred.stlouisfed.org/) via `requests` (free API key required) |
 | Answer generation | Template-based by default; optional OpenAI model via `langchain_openai` |
-| Testing | `pytest`, with the World Bank API mocked in tests (no live calls) |
+| Testing | `pytest`, with the World Bank and FRED APIs mocked in tests (no live calls) |
 | Config | `.env` file via `python-dotenv` |
 
 **Explicitly not used (yet):** LangChain, LangGraph (the package), FAISS or any vector database, pyarrow, Streamlit, a persistent database, Docker. See [Roadmap](#11-roadmap) for when these might be added.
@@ -169,6 +175,8 @@ pytest
 ```
 
 Adding an `OPENAI_API_KEY` to `.env` is optional — see [Model description](#2-model-description). Without it, the assistant still works and returns answers built directly from the retrieved documents, live data, and calculations.
+
+Adding a `FRED_API_KEY` to `.env` is also optional. Without one — or with the placeholder value still in place — `/ask` still works for FRED-flavored questions (e.g. "Get US unemployment rate from FRED."), it just returns a clear error in `data_result` instead of live data. Get a free key at [fred.stlouisfed.org/docs/api/api_key.html](https://fred.stlouisfed.org/docs/api/api_key.html) to get real numbers back.
 
 ---
 
@@ -205,6 +213,8 @@ What is inflation?
 How does monetary policy affect interest rates?
 Compare inflation in the United States and Germany.
 How has GDP grown in Japan over the past 5 years?
+Get US unemployment rate from FRED.
+Get US CPI from FRED.
 What is the real growth rate if nominal growth is 6% and inflation is 2%?
 What is the year-over-year growth from a previous value of 100 to a current value of 110?
 ```
@@ -249,6 +259,33 @@ curl -X POST http://127.0.0.1:8000/ask \
 }
 ```
 
+Sample request/response — a live FRED lookup:
+
+```bash
+curl -X POST http://127.0.0.1:8000/ask \
+  -H "Content-Type: application/json" \
+  -d '{"question": "Get US unemployment rate from FRED."}'
+```
+
+```json
+{
+  "question": "Get US unemployment rate from FRED.",
+  "answer": "Live data: UNRATE (source: FRED) — 2023-08-01: 3.8, 2023-09-01: 3.8, ... \n\nNote: OPENAI_API_KEY not set, using fallback response.",
+  "query_type": "fred_time_series",
+  "evidence": [],
+  "calculation_result": null,
+  "data_result": {
+    "source": "FRED",
+    "series_id": "UNRATE",
+    "observations": [ { "date": "2023-08-01", "value": 3.8 }, { "date": "2023-09-01", "value": 3.8 } ]
+  },
+  "answer_valid": true
+}
+```
+
+If `FRED_API_KEY` is missing, empty, or still the placeholder value from `.env.example`, `data_result` is instead `{"source": "FRED", "error": "FRED_API_KEY is not configured. Add a real key to your .env file.", "series_id": "UNRATE"}`. The question is still correctly classified as `fred_time_series`, but the live API is never actually called in this case — `fetch_fred_series` catches an unconfigured key before making the request, rather than sending it and getting back a raw `400`, or silently answering from local documents instead.
+```
+
 Questions like *"Will inflation go up next year?"* or *"Should the Fed cut rates?"* are classified as `unsafe_prediction` and answered with an explanation of why the assistant won't guess, instead of a fabricated forecast.
 
 ---
@@ -273,13 +310,27 @@ Questions like *"Will inflation go up next year?"* or *"Should the Fed cut rates
 
   Four common indicators are available as constants — `GDP_CURRENT_USD`, `GDP_GROWTH`, `INFLATION`, `UNEMPLOYMENT` — but `fetch_world_bank_indicator` isn't limited to those; pass any World Bank indicator code, e.g. `"NY.GDP.PCAP.CD"` (GDP per capita). See the full catalog at [data.worldbank.org/indicator](https://data.worldbank.org/indicator). On any failure (network error, bad country/indicator code, no published data), the function returns a dict with an `"error"` key instead of raising, so the agent can report the problem instead of crashing.
 
+- **FRED API** ([src/tools/fred.py](src/tools/fred.py)) — free, but requires a `FRED_API_KEY` in `.env` (see [Installation](#7-installation)). `fetch_fred_series(series_id, start_date=None, end_date=None)` returns a plain Python dict with a clean list of observations:
+
+  ```python
+  from src.tools.fred import fetch_fred_series, UNRATE
+
+  fetch_fred_series(UNRATE, start_date="2023-01-01", end_date="2023-12-31")
+  # {"series_id": "UNRATE",
+  #  "observations": [{"date": "2023-01-01", "value": 3.4}, ..., {"date": "2023-12-01", "value": 3.7}]}
+  ```
+
+  Four common series are available as constants — `CPIAUCSL` (US CPI), `UNRATE` (US unemployment rate), `FEDFUNDS` (federal funds rate), `GDP` (US GDP) — but `fetch_fred_series` accepts any FRED series ID. Browse the full catalog at [fred.stlouisfed.org](https://fred.stlouisfed.org/). `start_date`/`end_date` are `"YYYY-MM-DD"` strings; omit either to get the full published history. FRED marks a not-yet-published data point with the literal string `"."`, which `fetch_fred_series` filters out before returning. Just like `world_bank.py`, any failure — a missing API key, a network error, an invalid series ID, no published data — returns a dict with an `"error"` key and an empty `"observations"` list instead of raising.
+
+  The agent calls this automatically for `fred_time_series` questions (see [Architecture](#4-architecture)) — a question that mentions "FRED", or names a FRED-native series like "unemployment rate", "CPI", or "federal funds rate" with no other country in it. Unlike World Bank's `data_result` (a formatted string), FRED's `data_result` is a structured dict, e.g. `{"source": "FRED", "series_id": "UNRATE", "observations": [...]}` on success, or `{"source": "FRED", "error": "...", "series_id": "UNRATE"}` if `FRED_API_KEY` is missing or the call fails — never a silent fallback to local documents.
+
 ---
 
 ## 11. Roadmap
 
 - [x] Economic calculation tools (`src/tools/economic_math.py`)
 - [x] World Bank Open Data tool (`src/tools/world_bank.py`)
-- [ ] Support an additional live data source (e.g. FRED) alongside the World Bank
+- [x] FRED API tool (`src/tools/fred.py`), wired into the agent as the `fred_time_series` query type
 - [ ] Chart / time-series visual output
 - [ ] Swap `SimpleMarkdownRetriever` for a FAISS or other vector-store retriever once the document set grows
 - [ ] Swap `src/graph/engine.py` for the real `langgraph` package once persistence, streaming, or checkpointing is needed
@@ -296,7 +347,8 @@ Questions like *"Will inflation go up next year?"* or *"Should the Fed cut rates
 - **Retrieval is keyword-overlap, not semantic search.** Paraphrased or indirectly-worded questions may retrieve weaker matches than a true embedding-based retriever would.
 - **Small, curated document set.** Eight topics is enough to demonstrate the pipeline, not to cover economics comprehensively.
 - **Keyword-based classification and routing.** Question classification, calculation detection, indicator detection, and country extraction all use simple keyword/phrase matching, not NLP — they can miss unusual phrasing or occasionally misfire (e.g. picking the wrong indicator).
-- **Limited country/indicator coverage.** `src/tools/world_bank.py` only recognizes about 15 countries by name and defines 4 named indicator constants; `fetch_world_bank_indicator` accepts any World Bank indicator code directly, but the country-name and indicator-name detection used by the agent is limited to what's built in.
+- **Limited country/indicator coverage.** `src/tools/world_bank.py` only recognizes about 18 countries by name and defines 4 named indicator constants; `fetch_world_bank_indicator` accepts any World Bank indicator code directly, but the country-name and indicator-name detection used by the agent is limited to what's built in.
+- **`data_result` is a different shape depending on the source.** World Bank fills it with a formatted string; FRED fills it with a dict (`{"source": "FRED", ...}`). A consumer of the API needs to branch on `query_type` (or check `isinstance`) to know which to expect.
 - **No conversation memory.** Each `/ask` call is stateless; there's no multi-turn context or session history.
 - **No auth, rate limiting, or persistence.** This is a portfolio/demo API, not a production service.
 - **Optional LLM path is unverified end-to-end.** The `langchain_openai` integration is written defensively (falls back on any error) but isn't covered by automated tests, since it requires a paid API key.

@@ -54,7 +54,7 @@ Work through these in order. Do not start a version until the prior one is confi
 - [x] **V1** — Basic FastAPI + local economics RAG
 - [x] **V2** — Economic calculation tools
 - [x] **V3** — World Bank API tool
-- [ ] **V4** — FRED API tool
+- [x] **V4** — FRED API tool
 - [ ] **V5** — Charts / time-series output
 - [ ] **V6** — Evaluation system
 - [ ] **V7** — GitHub-ready final project
@@ -88,6 +88,31 @@ manual smoke testing, not during `pytest`, which is fully mocked). The graceful
 correctly — nothing to fix, just don't be surprised by it if you hit the live API repeatedly
 in quick succession. V4 (FRED) should use the same graceful-error pattern.
 
+V4 is built and verified: `src/tools/fred.py` has `fetch_fred_series(series_id,
+start_date=None, end_date=None)`, reading `FRED_API_KEY` from the environment via
+`python-dotenv`, plus `CPIAUCSL`/`UNRATE`/`FEDFUNDS`/`GDP` constants. It follows the same
+"dict with an `observations`/`data` list, or an `error` key on failure" shape as
+`world_bank.py` — chosen for consistency with the established pattern rather than returning
+a bare list, since the wrapper is what lets a missing API key, a network error, and "no data
+in range" all surface as distinct, non-crashing outcomes. `FRED_API_KEY=your_fred_api_key_here`
+was added to `.env.example`. Tests mock `requests.get` — no live network calls, and no real
+key is available in this environment, but the graceful missing-key path was verified
+directly (`fetch_fred_series` returns a clear `error` string, doesn't raise).
+
+FRED is now wired into the agent graph (initially it wasn't — see the bug-fix note below).
+`classify_question()` sets `query_type = "fred_time_series"` when the question mentions
+"FRED", or names a FRED-native series (unemployment, CPI, federal funds rate, ...) alongside
+a data-request verb with no other country mentioned. `_classify_route()` in `graph.py` routes
+that (and, as a defensive backstop, any question containing the literal word "fred"
+regardless of `query_type`) straight to the new `fred_lookup` node, skipping local retrieval
+— same pattern as `econ_calculator`. Unlike `world_bank_lookup`'s `data_result` (a formatted
+string), `fred_lookup`'s `data_result` is a dict — `{"source": "FRED", "series_id": ...,
+"observations": [...]}` on success, or `{"source": "FRED", "error": ..., "series_id": ...}`
+on any failure — so `state.py`'s `data_result` field and `app.py`'s `QuestionResponse.
+data_result` were both widened from `str | None` to `Any`. `generate_answer()` has a new
+`_format_data_result_for_answer()` helper so the human-readable `answer` text stays clean
+regardless of which shape `data_result` is.
+
 **Bug fixed after initial V3 ship:** `classify_question()` in `src/graph/nodes.py` only
 caught `time_series` via fixed phrases (`TIME_SERIES_TERMS`, e.g. "over the past", "how
 has") and `country_comparison` via 2+ country mentions or a comparison word. A single-country
@@ -102,6 +127,36 @@ introduces its own question-classification quirks, check whether they're really 
 logic or the same "conceptual-question default swallows a data-request question" shape as
 this bug — it's an easy trap for keyword-based classifiers in general, not just
 World-Bank-specific.
+
+**Bug fixed after initial V4 ship:** exactly this trap recurred for FRED. "Get US
+unemployment rate from FRED." fell through to `concept_explanation` (no country named, no
+`TIME_SERIES_TERMS` phrase). Worse, "Get federal funds rate from FRED." and "Get US CPI from
+FRED." were misclassified as `unknown` and blocked outright, because "federal funds rate"
+and "CPI" weren't in `ECON_KEYWORDS` at all — so the gate that decides "is this
+economics-related" rejected them before any FRED-specific logic could run. Fixed by: (1)
+adding `"cpi"`, `"federal funds"`, `"fred"` to `ECON_KEYWORDS`; (2) checking for an explicit
+"fred" mention *before* the `ECON_KEYWORDS` gate in `classify_question()`, not after, so
+"Get US CPI from FRED" doesn't need to pass that gate at all; (3) adding a compound
+`FRED_SERIES_TERMS` + data-verb + zero-country check after the gate, for FRED-flavored
+questions that don't literally say "FRED" (e.g. a plain "Get US unemployment rate."). If V5
+adds another live-data-shaped query type, check `ECON_KEYWORDS` contains every keyword the
+new source's series/indicators are actually named with — don't assume the existing keyword
+set is complete just because it worked for World Bank's indicator names.
+
+**Bug fixed after FRED routing shipped:** `fetch_fred_series()` in `src/tools/fred.py` only
+checked whether `FRED_API_KEY` was *missing*. With the literal placeholder from
+`.env.example` (`FRED_API_KEY=your_fred_api_key_here`) still in place — the state right after
+following the README's own setup instructions — the key looked "set" and the function went
+ahead and called the live FRED API, which came back with a raw `400`. Fixed by adding
+`PLACEHOLDER_API_KEY` in `fred.py` and checking `not api_key or api_key.strip() ==
+PLACEHOLDER_API_KEY` before making any request, returning `{"series_id": ..., "error":
+"FRED_API_KEY is not configured. Add a real key to your .env file.", "observations": []}`
+for both cases. No changes were needed in `fred_lookup()` (`src/graph/nodes.py`) — it already
+wraps whatever `fetch_fred_series` returns with `"source": "FRED"`, so the final API-facing
+`data_result` automatically matches the required shape once the tool-level check was fixed.
+World Bank has no equivalent placeholder-key trap since `world_bank.py` needs no API key at
+all — this class of bug is FRED-specific (and would recur for any future source that ships a
+placeholder default in `.env.example`).
 
 ## How to work on a version
 

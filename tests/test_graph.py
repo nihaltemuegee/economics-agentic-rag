@@ -4,7 +4,7 @@ import requests
 
 from src.graph.graph import build_graph
 from src.graph.nodes import _detect_indicator
-from src.tools import world_bank
+from src.tools import fred, world_bank
 
 SAMPLE_PAYLOAD = [
     {"page": 1, "pages": 1, "per_page": 1, "total": 1},
@@ -17,6 +17,13 @@ SAMPLE_PAYLOAD = [
         }
     ],
 ]
+
+SAMPLE_FRED_PAYLOAD = {
+    "observations": [
+        {"date": "2023-01-01", "value": "3.4"},
+        {"date": "2023-02-01", "value": "3.6"},
+    ]
+}
 
 
 def _mock_response(payload):
@@ -226,3 +233,94 @@ def test_calculation_question_with_zero_old_value_is_handled_safely():
 
     assert result["needs_calculation"] is True
     assert "could not be completed" in result["calculation_result"].lower()
+
+
+def test_fred_unemployment_question_calls_fred_tool(monkeypatch):
+    """Regression test: this exact question used to be misclassified as concept_explanation."""
+    monkeypatch.setenv("FRED_API_KEY", "test-key")
+    graph = build_graph()
+    with patch.object(fred.requests, "get", return_value=_mock_response(SAMPLE_FRED_PAYLOAD)) as mock_get:
+        result = graph.invoke({"question": "Get US unemployment rate from FRED."})
+
+    assert result["query_type"] == "fred_time_series"
+    assert result["blocked"] is False
+    assert result.get("documents") is None
+    mock_get.assert_called_once()
+
+    params = mock_get.call_args.kwargs["params"]
+    assert params["series_id"] == fred.UNRATE
+    assert result["data_result"]["source"] == "FRED"
+    assert result["data_result"]["series_id"] == fred.UNRATE
+    assert result["data_result"]["observations"] == [
+        {"date": "2023-01-01", "value": 3.4},
+        {"date": "2023-02-01", "value": 3.6},
+    ]
+
+
+def test_fred_federal_funds_question_calls_fred_tool(monkeypatch):
+    """Regression test: this question used to be blocked as 'unknown' — no ECON_KEYWORDS matched."""
+    monkeypatch.setenv("FRED_API_KEY", "test-key")
+    graph = build_graph()
+    with patch.object(fred.requests, "get", return_value=_mock_response(SAMPLE_FRED_PAYLOAD)) as mock_get:
+        result = graph.invoke({"question": "Get federal funds rate from FRED."})
+
+    assert result["query_type"] == "fred_time_series"
+    assert result["blocked"] is False
+    params = mock_get.call_args.kwargs["params"]
+    assert params["series_id"] == fred.FEDFUNDS
+
+
+def test_fred_cpi_question_calls_fred_tool(monkeypatch):
+    """Regression test: this question used to be blocked as 'unknown' — no ECON_KEYWORDS matched."""
+    monkeypatch.setenv("FRED_API_KEY", "test-key")
+    graph = build_graph()
+    with patch.object(fred.requests, "get", return_value=_mock_response(SAMPLE_FRED_PAYLOAD)) as mock_get:
+        result = graph.invoke({"question": "Get US CPI from FRED."})
+
+    assert result["query_type"] == "fred_time_series"
+    params = mock_get.call_args.kwargs["params"]
+    assert params["series_id"] == fred.CPIAUCSL
+
+
+def test_fred_gdp_question_calls_fred_tool(monkeypatch):
+    monkeypatch.setenv("FRED_API_KEY", "test-key")
+    graph = build_graph()
+    with patch.object(fred.requests, "get", return_value=_mock_response(SAMPLE_FRED_PAYLOAD)) as mock_get:
+        result = graph.invoke({"question": "Get US GDP from FRED."})
+
+    assert result["query_type"] == "fred_time_series"
+    params = mock_get.call_args.kwargs["params"]
+    assert params["series_id"] == fred.GDP
+
+
+def test_fred_question_with_missing_api_key_returns_clear_error_not_silent_fallback(monkeypatch):
+    monkeypatch.delenv("FRED_API_KEY", raising=False)
+    graph = build_graph()
+    with patch.object(fred.requests, "get") as mock_get:
+        result = graph.invoke({"question": "Get US unemployment rate from FRED."})
+
+    mock_get.assert_not_called()
+    assert result["query_type"] == "fred_time_series"
+    assert result["data_result"] == {
+        "source": "FRED",
+        "error": result["data_result"]["error"],
+        "series_id": fred.UNRATE,
+    }
+    assert "FRED_API_KEY" in result["data_result"]["error"]
+    assert "FRED_API_KEY" in result["answer"] or "not set" in result["answer"].lower()
+
+
+def test_fred_question_with_placeholder_api_key_returns_clear_error_not_silent_fallback(monkeypatch):
+    """Regression test: a placeholder key used to reach the live API and come back as a raw 400."""
+    monkeypatch.setenv("FRED_API_KEY", fred.PLACEHOLDER_API_KEY)
+    graph = build_graph()
+    with patch.object(fred.requests, "get") as mock_get:
+        result = graph.invoke({"question": "Get US unemployment rate from FRED."})
+
+    mock_get.assert_not_called()
+    assert result["query_type"] == "fred_time_series"
+    assert result["data_result"] == {
+        "source": "FRED",
+        "error": "FRED_API_KEY is not configured. Add a real key to your .env file.",
+        "series_id": fred.UNRATE,
+    }

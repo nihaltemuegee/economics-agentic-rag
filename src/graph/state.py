@@ -11,14 +11,17 @@ class EconomicsAgentState(TypedDict, total=False):
     question_status: Annotated[list[str], operator.add]
 
     # One of: concept_explanation, country_comparison, time_series,
-    # policy_question, unsafe_prediction, unknown.
+    # fred_time_series, policy_question, unsafe_prediction, unknown.
     query_type: str
     blocked: bool
 
     needs_calculation: bool
     calculation_result: Optional[str]
 
-    data_result: Optional[str]
+    # A World Bank result is a formatted string; a FRED result is a dict
+    # ({"source": "FRED", "series_id": ..., "observations": [...]} or an
+    # {"error": ...} dict) — see fred_lookup() in nodes.py.
+    data_result: Optional[Any]
 
     documents: list[Any]
     evidence: list[dict]

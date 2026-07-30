@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+from typing import Any
+
 from fastapi import FastAPI
 from pydantic import BaseModel
 
@@ -24,7 +26,7 @@ class QuestionResponse(BaseModel):
     query_type: str | None = None
     evidence: list[dict] = []
     calculation_result: str | None = None
-    data_result: str | None = None
+    data_result: Any = None
     answer_valid: bool | None = None
 
 

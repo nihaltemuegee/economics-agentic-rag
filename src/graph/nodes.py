@@ -6,7 +6,7 @@ from typing import Any
 
 from src.prompts import ECONOMICS_ANSWER_PROMPT, OUT_OF_SCOPE_RESPONSE, UNSAFE_PREDICTION_RESPONSE
 from src.rag.retriever import get_retriever
-from src.tools import world_bank
+from src.tools import fred, world_bank
 from src.tools.economic_math import (
     inflation_rate_from_cpi,
     percent_change,
@@ -21,6 +21,7 @@ ECON_KEYWORDS = {
     "currency", "exchange rate", "central bank", "federal reserve", "economy",
     "economic", "market", "price", "wage", "tax", "deficit", "debt", "growth",
     "consumer", "producer", "labor", "capital", "purchasing power",
+    "cpi", "federal funds", "fred",
 }
 
 # Forecasts and policy-recommendation requests: the local knowledge base can't
@@ -59,6 +60,15 @@ TIME_SERIES_TERMS = {
 # not a conceptual explanation — e.g. "Get GDP growth for Germany" rather than
 # "What is GDP growth?".
 DATA_QUERY_VERBS = {"get", "show", "give me", "find", "fetch", "look up", "pull up"}
+
+# FRED-native series phrasing. Unlike World Bank's country-specific figures,
+# FRED series are US-specific, so these only signal "use FRED" when no other
+# country is named (see classify_question) — otherwise a bare "inflation" or
+# "gdp" alongside a country name should go through World Bank instead.
+FRED_SERIES_TERMS = {
+    "unemployment", "federal funds", "cpi", "consumer price index",
+    "interest rate", "inflation", "gdp",
+}
 
 # Phrases that signal one of the economic_math.py calculator functions applies.
 # Calculation-need is independent of query_type — e.g. a time_series question
@@ -111,17 +121,22 @@ def validate_question(state: dict[str, Any]) -> dict[str, Any]:
 
 
 def classify_question(state: dict[str, Any]) -> dict[str, Any]:
-    """Classify the question into one of six types using simple keyword rules.
+    """Classify the question into one of seven types using simple keyword rules.
 
     Order matters: an unsafe prediction/policy-recommendation request is
-    caught first regardless of topic, then out-of-scope questions, then the
-    more specific in-scope categories, with concept_explanation as the
-    default for any remaining in-scope question.
+    caught first regardless of topic. An explicit "FRED" mention is checked
+    next, before the ECON_KEYWORDS gate, since a question like "Get US CPI
+    from FRED" doesn't literally contain any of those keywords. Then
+    out-of-scope questions, then the more specific in-scope categories, with
+    concept_explanation as the default for any remaining in-scope question.
     """
     question = state["question"].lower()
 
     if any(term in question for term in UNSAFE_PREDICTION_TERMS):
         return {"query_type": "unsafe_prediction", "blocked": True}
+
+    if "fred" in question:
+        return {"query_type": "fred_time_series", "blocked": False}
 
     if not any(keyword in question for keyword in ECON_KEYWORDS):
         return {"query_type": "unknown", "blocked": True}
@@ -130,6 +145,18 @@ def classify_question(state: dict[str, Any]) -> dict[str, Any]:
         return {"query_type": "policy_question", "blocked": False}
 
     country_hits = sum(1 for name in COUNTRY_NAMES if name in question)
+    has_data_query_verb = any(term in question for term in DATA_QUERY_VERBS)
+
+    # A FRED-native series phrase (unemployment, CPI, federal funds rate, ...)
+    # alongside a data-request verb, with no other country named, means the
+    # US-specific FRED series — not a World Bank country lookup.
+    if (
+        any(term in question for term in FRED_SERIES_TERMS)
+        and has_data_query_verb
+        and country_hits == 0
+    ):
+        return {"query_type": "fred_time_series", "blocked": False}
+
     if country_hits >= 2 or any(term in question for term in COMPARISON_TERMS):
         return {"query_type": "country_comparison", "blocked": False}
 
@@ -138,7 +165,6 @@ def classify_question(state: dict[str, Any]) -> dict[str, Any]:
     # 2023") — is a request for a specific figure, not a conceptual
     # question, even without one of the TIME_SERIES_TERMS phrases.
     has_year_range = _detect_year_range(question) != (None, None)
-    has_data_query_verb = any(term in question for term in DATA_QUERY_VERBS)
     if any(term in question for term in TIME_SERIES_TERMS) or has_year_range or (
         country_hits >= 1 and has_data_query_verb
     ):
@@ -283,6 +309,54 @@ def world_bank_lookup(state: dict[str, Any]) -> dict[str, Any]:
     return {"data_result": " | ".join(summaries) + " (source: World Bank Open Data)"}
 
 
+def _detect_fred_series(question: str) -> str:
+    """Pick a FRED series ID from the question. Checked most-specific first."""
+    if "federal funds" in question:
+        return fred.FEDFUNDS
+    if "consumer price index" in question or "cpi" in question:
+        return fred.CPIAUCSL
+    if "unemployment" in question:
+        return fred.UNRATE
+    if "gdp" in question:
+        return fred.GDP
+    if "interest rate" in question:
+        return fred.FEDFUNDS
+    return fred.UNRATE
+
+
+def fred_lookup(state: dict[str, Any]) -> dict[str, Any]:
+    """Look up a FRED series named or implied by the question.
+
+    Triggered when the question mentions FRED, or is classified as
+    fred_time_series. Always returns a structured data_result — including a
+    clear error dict if FRED_API_KEY isn't set — instead of silently
+    falling back to local RAG.
+    """
+    question = state["question"].lower()
+    series_id = _detect_fred_series(question)
+    start_year, end_year = _detect_year_range(question)
+    start_date = f"{start_year}-01-01" if start_year else None
+    end_date = f"{end_year}-12-31" if end_year else None
+
+    update: dict[str, Any] = {}
+    if state.get("query_type") != "fred_time_series":
+        update["query_type"] = "fred_time_series"
+        update["blocked"] = False
+
+    result = fred.fetch_fred_series(series_id, start_date=start_date, end_date=end_date)
+
+    if "error" in result:
+        update["data_result"] = {"source": "FRED", "error": result["error"], "series_id": series_id}
+    else:
+        update["data_result"] = {
+            "source": "FRED",
+            "series_id": series_id,
+            "observations": result["observations"],
+        }
+
+    return update
+
+
 def retrieve_econ_docs(state: dict[str, Any]) -> dict[str, Any]:
     retriever = get_retriever()
     docs = retriever.invoke(state["question"])
@@ -328,11 +402,31 @@ def _format_context(docs: list[Any]) -> str:
     return "\n\n".join(blocks)
 
 
+def _format_data_result_for_answer(data_result: Any) -> str:
+    """Render data_result as readable text — it may be a World Bank string or a FRED dict."""
+    if not isinstance(data_result, dict):
+        return str(data_result)
+
+    if "error" in data_result:
+        return f"{data_result.get('source', 'Live data')} error: {data_result['error']} (series: {data_result.get('series_id', 'unknown')})"
+
+    observations = data_result.get("observations", [])
+    series_id = data_result.get("series_id", "")
+    if len(observations) == 1:
+        point = observations[0]
+        series_text = f"{point['date']}: {point['value']}"
+    else:
+        preview = observations[-5:]
+        series_text = ", ".join(f"{point['date']}: {point['value']}" for point in preview)
+    return f"{series_id} (source: FRED) — {series_text}"
+
+
 def generate_answer(state: dict[str, Any]) -> dict[str, Any]:
     docs = state.get("documents", [])
     context = _format_context(docs)
     calculation_result = state.get("calculation_result")
     data_result = state.get("data_result")
+    data_result_text = _format_data_result_for_answer(data_result) if data_result else None
 
     if os.getenv("OPENAI_API_KEY"):
         try:
@@ -345,7 +439,7 @@ def generate_answer(state: dict[str, Any]) -> dict[str, Any]:
             prompt = ECONOMICS_ANSWER_PROMPT.format(
                 question=state["question"],
                 context=context or "None",
-                data_result=data_result or "None",
+                data_result=data_result_text or "None",
                 calculation_result=calculation_result or "None",
             )
             response = llm.invoke(prompt)
@@ -359,12 +453,17 @@ def generate_answer(state: dict[str, Any]) -> dict[str, Any]:
         answer = f"Calculation: {calculation_result}\n\nNote: {fallback_note}"
         return {"answer": answer}
 
+    if data_result_text and not context:
+        # A FRED-only (or World-Bank-only) answer with no local retrieval to ground it.
+        answer = f"Live data: {data_result_text}\n\nNote: {fallback_note}"
+        return {"answer": answer}
+
     source_names = sorted({doc.metadata.get("source", "unknown") for doc in docs})
     source_text = ", ".join(source_names) if source_names else "the local knowledge base"
 
     answer = f"Based on {source_text}, here is the most relevant information:\n\n{context[:1600]}\n\n"
-    if data_result:
-        answer += f"Live data: {data_result}\n\n"
+    if data_result_text:
+        answer += f"Live data: {data_result_text}\n\n"
     answer += f"Note: {fallback_note}"
     return {"answer": answer}
 
