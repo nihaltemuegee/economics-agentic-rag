@@ -1,0 +1,52 @@
+[
+  {
+    "id": "inflation_1",
+    "question": "What is inflation?",
+    "relevant_sources": ["inflation.md"]
+  },
+  {
+    "id": "gdp_growth_1",
+    "question": "What is GDP and how is it measured?",
+    "relevant_sources": ["gdp_growth.md"]
+  },
+  {
+    "id": "unemployment_1",
+    "question": "What is the unemployment rate?",
+    "relevant_sources": ["unemployment.md"]
+  },
+  {
+    "id": "interest_rates_1",
+    "question": "What is an interest rate?",
+    "relevant_sources": ["interest_rates.md"]
+  },
+  {
+    "id": "supply_and_demand_1",
+    "question": "How do supply and demand determine prices in a market?",
+    "relevant_sources": ["supply_and_demand.md"]
+  },
+  {
+    "id": "monetary_policy_1",
+    "question": "What actions does a central bank take to manage the economy?",
+    "relevant_sources": ["monetary_policy.md"]
+  },
+  {
+    "id": "fiscal_policy_1",
+    "question": "How does government spending and taxation influence the economy?",
+    "relevant_sources": ["fiscal_policy.md"]
+  },
+  {
+    "id": "trade_1",
+    "question": "How does international trade let countries benefit from comparative advantage?",
+    "relevant_sources": ["trade_and_exchange_rates.md"]
+  },
+  {
+    "id": "inflation_unemployment_tradeoff",
+    "question": "How are unemployment and inflation related?",
+    "relevant_sources": ["unemployment.md", "inflation.md"]
+  },
+  {
+    "id": "interest_rates_and_inflation",
+    "question": "How do central banks use interest rates to influence inflation?",
+    "relevant_sources": ["interest_rates.md", "monetary_policy.md"]
+  }
+]

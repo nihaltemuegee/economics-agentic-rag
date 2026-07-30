@@ -25,6 +25,10 @@ from typing import Any
 # current working directory it's launched from.
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
+from dotenv import load_dotenv  # noqa: E402
+
+load_dotenv()
+
 from src.graph.graph import build_graph  # noqa: E402
 
 EVAL_QUESTIONS_PATH = Path(__file__).resolve().parent.parent / "data" / "evaluation" / "eval_questions.json"

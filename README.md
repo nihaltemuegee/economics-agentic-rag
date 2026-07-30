@@ -126,9 +126,12 @@ economics-agentic-rag/
 │   └── evaluation/
 │       └── eval_questions.json    # 15 example questions with simple pass/fail expectations
 ├── evaluation/
-│   └── run_evaluation.py          # `python evaluation/run_evaluation.py`
+│   ├── run_evaluation.py           # `python evaluation/run_evaluation.py`
+│   ├── retrieval_eval_questions.json  # 10 questions with expected relevant source files
+│   └── compare_retrievers.py       # `python evaluation/compare_retrievers.py`
 ├── scripts/
-│   └── build_pinecone_index.py    # `python scripts/build_pinecone_index.py` (optional, needs Pinecone)
+│   ├── build_pinecone_index.py    # `python scripts/build_pinecone_index.py` (optional, needs Pinecone)
+│   └── build_chroma_index.py      # `python scripts/build_chroma_index.py` (optional, needs Chroma)
 ├── src/
 │   ├── api/
 │   │   └── app.py                 # FastAPI app: GET /health, POST /ask
@@ -138,10 +141,12 @@ economics-agentic-rag/
 │   │   ├── nodes.py               # Node functions (validate, classify, retrieve, calculate, look up, generate, ...)
 │   │   └── graph.py               # Graph wiring
 │   ├── rag/
-│   │   ├── retriever.py           # Keyword-overlap local retriever + get_retriever() backend selector
+│   │   ├── retriever.py           # Keyword-overlap local retriever + get_retriever() (unused by the graph now)
+│   │   ├── retrieval_router.py    # retrieve_documents() — the graph's actual retrieval entry point
 │   │   ├── chunking.py            # Markdown -> ~500-800 char chunks (optional vector-search prep)
 │   │   ├── embeddings.py          # OpenAI embedding calls + VECTOR_BACKEND config validation (optional)
-│   │   └── pinecone_store.py      # Pinecone index build/query + PineconeRetriever (optional)
+│   │   ├── pinecone_store.py      # Pinecone index build/query + PineconeRetriever (optional)
+│   │   └── chroma_store.py        # Chroma index build/query — local, on-disk, no cloud key needed
 │   ├── tools/
 │   │   ├── economic_math.py       # Pure-Python economics formulas
 │   │   ├── world_bank.py          # Live indicators from the World Bank Open Data API
@@ -158,13 +163,16 @@ economics-agentic-rag/
 │   ├── test_chunking.py
 │   ├── test_embeddings.py
 │   ├── test_pinecone_store.py
+│   ├── test_chroma_store.py
+│   ├── test_retrieval_router.py
 │   ├── test_run_evaluation.py
+│   ├── test_compare_retrievers.py
 │   └── test_graph.py
 ├── .env.example
 ├── .gitignore
 ├── LICENSE
 ├── requirements.txt
-└── requirements-vector.txt        # Optional: chromadb, openai, pinecone, python-dotenv
+└── requirements-vector.txt        # Optional: chromadb, openai, pinecone, python-dotenv, sentence-transformers
 ```
 
 ---
@@ -178,13 +186,14 @@ economics-agentic-rag/
 | Data validation | [Pydantic](https://docs.pydantic.dev/) |
 | Agent workflow | Hand-rolled, LangGraph-style state graph ([src/graph/engine.py](src/graph/engine.py)) |
 | Retrieval | Keyword-overlap search over local Markdown files by default — no vector database required |
-| Vector search (optional) | OpenAI embeddings + [Pinecone](https://www.pinecone.io/) via `requests`-based SDKs, opt-in via `VECTOR_BACKEND=pinecone` — see [requirements-vector.txt](requirements-vector.txt) and [Data sources](#11-data-sources) |
+| Vector search (optional) | [Pinecone](https://www.pinecone.io/) (cloud) or [Chroma](https://www.trychroma.com/) (local, on-disk), opt-in via `VECTOR_BACKEND=pinecone`/`chroma` — see [requirements-vector.txt](requirements-vector.txt) and [Data sources](#11-data-sources) |
+| Embeddings (optional) | OpenAI's embeddings API (costs API credits) or a local [sentence-transformers](https://www.sbert.net/) model (`all-MiniLM-L6-v2`, free, no API key), selected via `EMBEDDING_PROVIDER=openai`/`local` |
 | Live data | [World Bank Open Data API](https://data.worldbank.org/) via `requests` (no API key); [FRED API](https://fred.stlouisfed.org/) via `requests` (free API key required) |
 | Answer generation | Template-based by default; optional OpenAI model via `langchain_openai` |
-| Testing | `pytest`, with the World Bank, FRED, and Pinecone/OpenAI-embedding calls all mocked in tests (no live calls) |
+| Testing | `pytest`, with the World Bank, FRED, and Pinecone/Chroma/embedding calls all mocked in tests (no live calls) |
 | Config | `.env` file via `python-dotenv` |
 
-**Explicitly not used (yet):** LangChain, LangGraph (the package), FAISS, ChromaDB (accepted by config, not implemented), pyarrow, Streamlit, a persistent database, Docker. Pinecone *is* supported, but strictly opt-in — see [Data sources](#11-data-sources). See [Roadmap](#13-roadmap) for when the rest might be added.
+**Explicitly not used (yet):** LangChain, LangGraph (the package), FAISS, pyarrow, Streamlit, a persistent database, Docker. Chroma and Pinecone *are* both supported, but strictly opt-in — see [Data sources](#11-data-sources). See [Roadmap](#13-roadmap) for when the rest might be added.
 
 ---
 
@@ -428,13 +437,19 @@ More real, captured request/response pairs — including a policy explanation, a
   pip install -r requirements.txt -r requirements-vector.txt
   ```
 
-  Three pieces make this up:
+  Five pieces make this up:
 
   - [src/rag/chunking.py](src/rag/chunking.py) — `load_and_chunk_documents(docs_path)` splits `data/economic_docs/*.md` into ~500-800 character chunks (splitting on `## ` sections, then paragraphs, then sentences for anything still oversized), returning `[{"id", "text", "metadata": {"source", "chunk_id", "title"}}, ...]`. No embedding, no vector store — pure text prep, so it's also useful on its own.
-  - [src/rag/embeddings.py](src/rag/embeddings.py) — `get_openai_embedding(text)` and the batched `embed_texts(texts)`, using `OPENAI_API_KEY` and `OPENAI_EMBEDDING_MODEL` (default `text-embedding-3-small`). Both raise a clear `ValueError` immediately — before any network call — if the key is missing, empty, or still the `.env.example` placeholder.
-  - [src/rag/pinecone_store.py](src/rag/pinecone_store.py) — everything Pinecone-specific: `create_pinecone_index_if_needed()`, `build_pinecone_index()` (chunk → embed → upsert, in one call), `query_pinecone(query, top_k=5)`, and `PineconeRetriever` (same `.invoke(query) -> list[Document]` interface as the keyword retriever). Uses `PINECONE_API_KEY`, `PINECONE_INDEX_NAME`, `PINECONE_CLOUD`, `PINECONE_REGION`.
+  - [src/rag/embeddings.py](src/rag/embeddings.py) — the provider-agnostic `get_embedding(text)` and batched `embed_texts(texts)`, selected by `EMBEDDING_PROVIDER`:
+    - **`openai`** (default) — OpenAI's embeddings API (`OPENAI_API_KEY`, `OPENAI_EMBEDDING_MODEL`, default `text-embedding-3-small`). Costs API credits per call; raises a clear `ValueError` immediately — before any network call — if the key is missing, empty, still the `.env.example` placeholder, or (once a call is actually made) if the account has no available quota (`insufficient_quota`).
+    - **`local`** — a [sentence-transformers](https://www.sbert.net/) model (`all-MiniLM-L6-v2`, 384 dimensions) running on your own machine. **Free, no API key, and works fully offline** after its first run, which downloads the ~80MB model from Hugging Face. Slower and lower-quality than OpenAI's models, so it's a good fit for development or hitting an OpenAI quota wall, less so for a production-quality result. Needs `sentence-transformers` installed (`requirements-vector.txt`).
 
-  To actually use it:
+    Both providers are also directly callable as `get_openai_embedding(text)`/`get_local_embedding(text)` if you specifically want one regardless of configuration. **Whichever provider builds an index must also be the one used to query it** — OpenAI and local embeddings are different vector spaces entirely (different dimensions, different model), so mixing them doesn't raise an error on its own, just returns meaningless results (or a dimension-mismatch error from Pinecone). `retrieve_documents()`/`build_*_index()` always go through the same `get_embedding()`/`embed_texts()`, so this only becomes a footgun if you call the provider-specific functions directly.
+  - [src/rag/pinecone_store.py](src/rag/pinecone_store.py) — everything Pinecone-specific: `create_pinecone_index_if_needed()`, `build_pinecone_index()` (chunk → embed → upsert, in one call), `query_pinecone(query, top_k=5)`, and `PineconeRetriever` (same `.invoke(query) -> list[Document]` interface as the keyword retriever). Uses `PINECONE_API_KEY`, `PINECONE_INDEX_NAME`, `PINECONE_CLOUD`, `PINECONE_REGION`. Sizes the index correctly (1536/3072/384 dimensions) based on whichever embedding provider/model is configured.
+  - [src/rag/chroma_store.py](src/rag/chroma_store.py) — the same shape as `pinecone_store.py`, for Chroma: `build_chroma_index()` and `query_chroma(query, top_k=5)`. Unlike Pinecone, Chroma needs **no API key or cloud account of its own** — it's a local, on-disk index persisted under `CHROMA_PERSIST_DIR` (default `data/chroma_db`, gitignored). Combined with `EMBEDDING_PROVIDER=local`, Chroma needs **no API key or paid service of any kind whatsoever**.
+  - [src/rag/retrieval_router.py](src/rag/retrieval_router.py) — `retrieve_documents(query, top_k=5)`, the single retrieval entry point `src/graph/nodes.py` actually calls. Reads `VECTOR_BACKEND` and dispatches to the keyword retriever, `query_pinecone()`, or `query_chroma()`. Every backend, success or failure, returns the exact same shape: `[{"source", "chunk", "preview", "score"}, ...]` — `score` is `None` for the keyword backend (it has no comparable relevance score) and for any failure, where a single result carries the error message in `"preview"` instead of a differently-shaped error object.
+
+  To actually use Pinecone:
 
   ```bash
   # .env: set a real PINECONE_API_KEY and OPENAI_API_KEY, and VECTOR_BACKEND=pinecone
@@ -442,9 +457,27 @@ More real, captured request/response pairs — including a policy explanation, a
   uvicorn app.main:app --reload            # /ask now retrieves from Pinecone
   ```
 
-  Every function here follows the same graceful-error convention as `world_bank.py`/`fred.py`: a missing/placeholder key or a failed API call never raises past these boundaries. `create_pinecone_index_if_needed()`/`build_pinecone_index()`/`query_pinecone()` return `{"error": "..."}` (or `None`/normal data on success); `PineconeRetriever.invoke()` goes one step further and turns that error into a single `Document` whose text *is* the error message — so a misconfigured Pinecone setup shows up clearly in the `/ask` response's `answer` and `evidence`, exactly like a FRED or World Bank failure does, instead of crashing the request or silently falling back to local documents.
+  Chroma with **free local embeddings** — no API key or account needed anywhere:
 
-  `VECTOR_BACKEND=chroma` is accepted by config validation but has no retriever implementation yet — `get_retriever()` falls back to the keyword retriever for `"chroma"` (and any other unrecognized value) exactly as it does for the default `"keyword"`, so setting it doesn't break anything, it just doesn't do anything different yet either.
+  ```bash
+  # .env: EMBEDDING_PROVIDER=local, VECTOR_BACKEND=chroma (no OPENAI_API_KEY needed)
+  python scripts/build_chroma_index.py     # downloads the model on first run, then works offline
+  uvicorn app.main:app --reload
+  ```
+
+  Or Chroma — no cloud account needed, just a real `OPENAI_API_KEY`:
+
+  ```bash
+  # .env: set a real OPENAI_API_KEY, and VECTOR_BACKEND=chroma
+  python scripts/build_chroma_index.py     # one-time (or on-demand) index build — prints
+                                            # progress: loading documents, creating chunks,
+                                            # creating embeddings, storing in Chroma
+  uvicorn app.main:app --reload            # /ask now retrieves from Chroma
+  ```
+
+  Every function here follows the same graceful-error convention as `world_bank.py`/`fred.py`: a missing/placeholder key or a failed API call never raises past these boundaries. `build_pinecone_index()`/`query_pinecone()`/`build_chroma_index()`/`query_chroma()` all return `{"error": "..."}` (or `None`/normal data on success); `retrieve_documents()` goes one step further and turns that error into a single result whose `"preview"` *is* the error message — so a missing key, an unbuilt index, or a failed API call shows up clearly in the `/ask` response's `answer` and `evidence`, exactly like a FRED or World Bank failure does, instead of crashing the request or silently falling back to local documents.
+
+  `get_retriever()` (`src/rag/retriever.py`) still exists and still works — it returns a retriever *object* (`.invoke(query) -> list[Document]`) rather than the router's flat dicts, and is no longer called by the graph as of the retrieval router's introduction, but remains a valid, tested lower-level utility. It still silently falls back to the keyword retriever for `"chroma"` (it predates Chroma's real implementation and was never updated) and any unrecognized `VECTOR_BACKEND` value — only `retrieve_documents()` (what the graph actually uses) calls the real Chroma/Pinecone implementations.
 
 ---
 
@@ -496,6 +529,46 @@ they're still classified correctly (which is what's actually checked — `chart_
 required for FRED questions, only for the World Bank one), so the evaluation still passes
 even without a real FRED key.
 
+**Retrieval comparison** — a separate, smaller evaluation just for retrieval quality, not the
+whole agent. [evaluation/compare_retrievers.py](evaluation/compare_retrievers.py) runs
+[evaluation/retrieval_eval_questions.json](evaluation/retrieval_eval_questions.json) — 10
+questions, each with the source document(s) that should actually answer it — through every
+`VECTOR_BACKEND` in turn (calling `retrieve_documents()` from
+[Data sources](#11-data-sources) directly, temporarily forcing the backend per call), and
+prints a comparison table:
+
+```bash
+python evaluation/compare_retrievers.py
+```
+
+```text
+Retrieval backend comparison (10 questions, top_k=5)
+
+Backend | Top-1 Match | Top-3 Match | Avg Relevant Results
+--------+-------------+-------------+---------------------
+keyword | 70.0%       | 100.0%      | 2.50
+
+Skipped (not available): chroma, pinecone
+```
+
+Metrics, all averaged across the 10 questions:
+- **`top_1_source_match`** — did the single most relevant result come from an expected source?
+- **`top_3_source_match`** — did *any* of the top 3 results come from an expected source?
+- **`avg_relevant_results`** — out of the `top_k=5` results returned, how many came from an expected source, on average?
+
+Chroma and Pinecone are only included **if available** — if every one of the 10 questions
+comes back as that backend's error shape (`chroma_error`/`pinecone_error` — missing
+`OPENAI_API_KEY`, for Chroma missing `PINECONE_API_KEY` too, or the index hasn't been built
+yet via `scripts/build_chroma_index.py`/`scripts/build_pinecone_index.py`), the whole backend
+is left out of the table rather than shown as a meaningless all-zero row. No `pandas` — the
+table is plain Python string formatting.
+
+The keyword backend's actual result above is a genuine, honest finding, not a tuning target:
+it misses top-1 on 3 of the 10 questions (e.g. "How are unemployment and inflation related?"
+ranks `supply_and_demand.md` first) — a real illustration of keyword-overlap's ceiling, and
+exactly the kind of gap semantic search is meant to close once Pinecone (or Chroma) has real
+data and a configured key to compare against.
+
 ---
 
 ## 13. Roadmap
@@ -505,8 +578,10 @@ even without a real FRED key.
 - [x] FRED API tool (`src/tools/fred.py`), wired into the agent as the `fred_time_series` query type
 - [x] Chart-ready JSON output for single-series time-series answers (`src/tools/chart_utils.py`)
 - [ ] Multi-series chart support for `country_comparison` (currently `chart` is always `null` for two-country questions)
-- [x] Optional vector search: chunking (`src/rag/chunking.py`), OpenAI embeddings (`src/rag/embeddings.py`), and Pinecone (`src/rag/pinecone_store.py`, `scripts/build_pinecone_index.py`) — opt-in via `VECTOR_BACKEND=pinecone`
-- [ ] Chroma retriever (`VECTOR_BACKEND=chroma` is accepted by config validation but has no implementation yet — falls back to keyword)
+- [x] Optional vector search: chunking (`src/rag/chunking.py`), OpenAI embeddings (`src/rag/embeddings.py`), and Pinecone (`src/rag/pinecone_store.py`, `scripts/build_pinecone_index.py`) — opt-in via `VECTOR_BACKEND=pinecone`/`chroma`
+- [x] Retrieval backend router (`src/rag/retrieval_router.py`) — `src/graph/nodes.py` now calls `retrieve_documents()` instead of a specific retriever directly, so keyword/Chroma/Pinecone all return the identical `{"source", "chunk", "preview", "score"}` shape
+- [x] Chroma retriever (`src/rag/chroma_store.py`, `scripts/build_chroma_index.py`) — local, on-disk, no cloud key needed beyond an embedding provider
+- [x] Local (free, no API key) embedding provider via `sentence-transformers` (`all-MiniLM-L6-v2`), selected with `EMBEDDING_PROVIDER=local` — an alternative to OpenAI embeddings for both Chroma and Pinecone, useful for development or when OpenAI quota runs out
 - [ ] Swap `SimpleMarkdownRetriever` for a FAISS or other vector-store retriever once the document set grows
 - [ ] Swap `src/graph/engine.py` for the real `langgraph` package once persistence, streaming, or checkpointing is needed
 - [ ] Add more countries and indicators to `src/tools/world_bank.py`
@@ -514,6 +589,8 @@ even without a real FRED key.
 - [ ] Persist conversation history in a database
 - [x] Add an evaluation set of economics Q&A pairs and a scoring script (`data/evaluation/eval_questions.json`, `evaluation/run_evaluation.py`)
 - [ ] Grow the evaluation set beyond 15 examples, and add richer checks (e.g. keyword presence in the answer text, not just structural checks)
+- [x] Retrieval backend comparison: `top_1_source_match`/`top_3_source_match`/`avg_relevant_results` across keyword/Chroma/Pinecone (`evaluation/compare_retrievers.py`, `evaluation/retrieval_eval_questions.json`)
+- [ ] Grow the retrieval comparison set beyond 10 questions, and actually compare against a configured Pinecone index once one exists in CI
 - [ ] Add CI (lint + test) and a Dockerfile
 
 ---
@@ -527,7 +604,10 @@ even without a real FRED key.
 - **`data_result` is a different shape depending on the source.** World Bank fills it with a formatted string; FRED fills it with a dict (`{"source": "FRED", ...}`). A consumer of the API needs to branch on `query_type` (or check `isinstance`) to know which to expect.
 - **`chart` only ever holds a single line.** It's `null` for a `country_comparison` question (two countries — no multi-series support yet), for a single most-recent-value lookup (one point isn't a series), and for any World Bank or FRED error, including a missing/placeholder `FRED_API_KEY`.
 - **The evaluation set is small and structural, not semantic.** 15 examples check *shape* (did the right query_type/blocked/evidence/chart come back?), not whether the generated answer text is actually good — it can't catch a well-classified question that gets a wrong or unhelpful answer. It also isn't run in CI yet, and the World Bank/FRED questions in it make live network calls.
-- **Vector search is opt-in and unused by default.** The keyword retriever is still what `/ask` actually uses unless you explicitly set `VECTOR_BACKEND=pinecone` and run `scripts/build_pinecone_index.py`. `VECTOR_BACKEND=chroma` is accepted by config validation but has no retriever behind it yet. Pinecone retrieval also isn't semantic-quality-tested — only its plumbing (config, chunking, embedding calls, error handling) is covered by tests; nothing verifies retrieved chunks are actually more relevant than the keyword retriever's.
+- **Vector search is opt-in and unused by default.** The keyword retriever is still what `/ask` actually uses unless you explicitly set `VECTOR_BACKEND=pinecone` or `VECTOR_BACKEND=chroma` and run the matching `scripts/build_*_index.py` first. Neither Chroma nor Pinecone retrieval is semantic-quality-tested — only their plumbing (config, chunking, embedding calls, error handling, and the retrieval router's shape-normalization) is covered by tests; nothing verifies retrieved chunks are actually more relevant than the keyword retriever's (that's what `evaluation/compare_retrievers.py` is for, once a real index is built).
+- **Chroma and Pinecone need working embeddings, which by default means OpenAI API credits.** With the default `EMBEDDING_PROVIDER=openai`, building or querying either index calls OpenAI's embeddings endpoint, which needs a funded account — an account with no available quota gets the same graceful treatment as a missing key (`build_chroma_index()`/`query_chroma()`/`build_pinecone_index()`/`query_pinecone()` return a clear error, e.g. `insufficient_quota`). Setting `EMBEDDING_PROVIDER=local` avoids this entirely — a free, local `sentence-transformers` model is used instead, no API key or account needed — at some cost in embedding quality and speed. Either way, note this is **not** a silent fallback to keyword retrieval: any embedding error surfaces directly in `/ask`'s `answer` and `evidence`, the same "tell the user what broke" pattern used for FRED and World Bank failures.
+- **Local and OpenAI embeddings are not interchangeable.** They're different vector spaces (384 vs. 1536/3072 dimensions) from different models — an index built with one provider must be queried with the same provider, or you get meaningless results (Chroma) or a dimension-mismatch error (Pinecone). `retrieve_documents()` and the `build_*_index()`/`query_*()` functions always read `EMBEDDING_PROVIDER` consistently, so this only matters if you switch providers between building and querying an index without rebuilding it.
+- **The keyword backend's `score` is always `null`.** `SimpleMarkdownRetriever` doesn't expose a comparable relevance score, so `retrieve_documents()`'s output always has `score: null` for it — only Pinecone results carry a real similarity score.
 - **No conversation memory.** Each `/ask` call is stateless; there's no multi-turn context or session history.
 - **No auth, rate limiting, or persistence.** This is a portfolio/demo API, not a production service.
 - **Optional LLM path is unverified end-to-end.** The `langchain_openai` integration is written defensively (falls back on any error) but isn't covered by automated tests, since it requires a paid API key.

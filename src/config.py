@@ -23,6 +23,12 @@ class Settings(BaseModel):
     pinecone_cloud: str = "aws"
     pinecone_region: str = "us-east-1"
 
+    # Chroma (optional, only used when vector_backend == "chroma" — see
+    # src/rag/chroma_store.py). Unlike Pinecone, Chroma needs no API key —
+    # it's a local, on-disk index persisted under chroma_persist_dir.
+    chroma_persist_dir: str = "data/chroma_db"
+    chroma_collection_name: str = "economics-agentic-rag"
+
 
 @lru_cache
 def get_settings() -> Settings:
@@ -37,4 +43,6 @@ def get_settings() -> Settings:
         pinecone_index_name=os.getenv("PINECONE_INDEX_NAME", "economics-agentic-rag"),
         pinecone_cloud=os.getenv("PINECONE_CLOUD", "aws"),
         pinecone_region=os.getenv("PINECONE_REGION", "us-east-1"),
+        chroma_persist_dir=os.getenv("CHROMA_PERSIST_DIR", "data/chroma_db"),
+        chroma_collection_name=os.getenv("CHROMA_COLLECTION_NAME", "economics-agentic-rag"),
     )

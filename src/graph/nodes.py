@@ -5,7 +5,8 @@ import re
 from typing import Any
 
 from src.prompts import ECONOMICS_ANSWER_PROMPT, OUT_OF_SCOPE_RESPONSE, UNSAFE_PREDICTION_RESPONSE
-from src.rag.retriever import get_retriever
+from src.rag.retrieval_router import retrieve_documents
+from src.rag.retriever import Document
 from src.tools import fred, world_bank
 from src.tools.chart_utils import build_line_chart_payload
 from src.tools.economic_math import (
@@ -388,17 +389,24 @@ def fred_lookup(state: dict[str, Any]) -> dict[str, Any]:
 
 
 def retrieve_econ_docs(state: dict[str, Any]) -> dict[str, Any]:
-    retriever = get_retriever()
-    docs = retriever.invoke(state["question"])
-    evidence = [
-        {
-            "source": doc.metadata.get("source", "unknown"),
-            "chunk": doc.metadata.get("chunk"),
-            "preview": doc.page_content[:280].replace("\n", " "),
-        }
-        for doc in docs
+    """Retrieve relevant chunks via the retrieval router (src/rag/retrieval_router.py),
+    whichever VECTOR_BACKEND is configured.
+
+    The router returns flat {"source", "chunk", "preview", "score"} dicts,
+    used directly as evidence. `documents` are lightweight Document objects
+    rebuilt from that same data (content = preview) so grade_documents() and
+    generate_answer() below can keep working unchanged, without needing to
+    know which backend actually answered the query.
+    """
+    results = retrieve_documents(state["question"])
+    documents = [
+        Document(
+            page_content=result["preview"],
+            metadata={"source": result["source"], "chunk": result["chunk"], "score": result["score"]},
+        )
+        for result in results
     ]
-    return {"documents": docs, "evidence": evidence}
+    return {"documents": documents, "evidence": results}
 
 
 def grade_documents(state: dict[str, Any]) -> dict[str, Any]:
@@ -418,6 +426,7 @@ def grade_documents(state: dict[str, Any]) -> dict[str, Any]:
             "source": doc.metadata.get("source", "unknown"),
             "chunk": doc.metadata.get("chunk"),
             "preview": doc.page_content[:280].replace("\n", " "),
+            "score": doc.metadata.get("score"),
         }
         for doc in graded_docs
     ]

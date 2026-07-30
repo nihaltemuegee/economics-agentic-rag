@@ -13,9 +13,13 @@ from src.rag.pinecone_store import (
 
 
 @pytest.fixture(autouse=True)
-def _clear_settings_cache():
+def _clear_settings_cache(monkeypatch):
     """get_settings() is @lru_cache'd — see tests/test_embeddings.py for why this
-    needs clearing before and after every test in this file."""
+    needs clearing before and after every test in this file. Also pins
+    EMBEDDING_PROVIDER to "openai" as this file's baseline, for the same
+    reason documented there — these tests assume the OpenAI embedding path
+    unless a test explicitly overrides it."""
+    monkeypatch.setenv("EMBEDDING_PROVIDER", "openai")
     get_settings.cache_clear()
     yield
     get_settings.cache_clear()
@@ -136,6 +140,23 @@ def test_create_index_large_embedding_model_uses_3072_dimensions(monkeypatch):
     assert fake_client.create_index.call_args.kwargs["dimension"] == 3072
 
 
+def test_create_index_local_embedding_provider_uses_384_dimensions(monkeypatch):
+    """The critical correctness case: local (all-MiniLM-L6-v2) embeddings are 384-dim,
+    not 1536 — sizing the index wrong here means every upsert fails with a dimension
+    mismatch once real embeddings are involved."""
+    pytest.importorskip("pinecone")
+    monkeypatch.setenv("PINECONE_API_KEY", "pcsk-real-key-123")
+    monkeypatch.setenv("EMBEDDING_PROVIDER", "local")
+
+    fake_client = MagicMock()
+    fake_client.has_index.return_value = False
+
+    with patch("pinecone.Pinecone", return_value=fake_client), patch("pinecone.ServerlessSpec"):
+        create_pinecone_index_if_needed()
+
+    assert fake_client.create_index.call_args.kwargs["dimension"] == 384
+
+
 def test_build_pinecone_index_embeds_and_upserts_chunks(tmp_path, monkeypatch):
     pytest.importorskip("pinecone")
     monkeypatch.setenv("PINECONE_API_KEY", "pcsk-real-key-123")
@@ -195,7 +216,7 @@ def test_query_pinecone_returns_matches_with_text_extracted_from_metadata(monkey
     fake_client.Index.return_value = fake_index
 
     with patch("pinecone.Pinecone", return_value=fake_client), patch(
-        "src.rag.pinecone_store.get_openai_embedding", return_value=[0.1, 0.2]
+        "src.rag.pinecone_store.get_embedding", return_value=[0.1, 0.2]
     ):
         result = query_pinecone("What is inflation?", top_k=3)
 

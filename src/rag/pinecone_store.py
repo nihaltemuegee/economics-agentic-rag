@@ -17,11 +17,14 @@ from typing import Any
 
 from src.config import get_settings
 from src.rag.chunking import load_and_chunk_documents
-from src.rag.embeddings import embed_texts, get_openai_embedding
+from src.rag.embeddings import LOCAL_EMBEDDING_DIMENSIONS, embed_texts, get_embedding
 from src.rag.retriever import Document
 
 # text-embedding-3-small produces 1536-dim vectors; text-embedding-3-large
-# produces 3072. Used to size the Pinecone index correctly at creation time.
+# produces 3072. Used to size the Pinecone index correctly at creation time
+# when EMBEDDING_PROVIDER=openai. See LOCAL_EMBEDDING_DIMENSIONS (384) for
+# the "local" provider — getting this wrong means Pinecone creates an index
+# in the wrong dimension and every upsert fails with a dimension mismatch.
 EMBEDDING_DIMENSIONS = {
     "text-embedding-3-small": 1536,
     "text-embedding-3-large": 3072,
@@ -36,8 +39,11 @@ def _is_real_key(value: str | None) -> bool:
     return bool(value) and value.strip() not in {"", PLACEHOLDER_PINECONE_API_KEY}
 
 
-def _embedding_dimension(model: str) -> int:
-    return EMBEDDING_DIMENSIONS.get(model, DEFAULT_EMBEDDING_DIMENSION)
+def _embedding_dimension(settings: Any) -> int:
+    """The vector dimension for whichever embedding provider/model is actually configured."""
+    if settings.embedding_provider == "local":
+        return LOCAL_EMBEDDING_DIMENSIONS
+    return EMBEDDING_DIMENSIONS.get(settings.openai_embedding_model, DEFAULT_EMBEDDING_DIMENSION)
 
 
 def _get_pinecone_client() -> Any:
@@ -78,7 +84,7 @@ def create_pinecone_index_if_needed() -> dict | None:
         if not client.has_index(settings.pinecone_index_name):
             client.create_index(
                 name=settings.pinecone_index_name,
-                dimension=_embedding_dimension(settings.openai_embedding_model),
+                dimension=_embedding_dimension(settings),
                 metric="cosine",
                 spec=ServerlessSpec(cloud=settings.pinecone_cloud, region=settings.pinecone_region),
             )
@@ -92,8 +98,10 @@ def build_pinecone_index(docs_path: str | None = None) -> dict:
     """Load, chunk, embed, and upsert data/economic_docs into Pinecone.
 
     Returns {"upserted": N, "error": None} on success, or
-    {"upserted": 0, "error": "..."} if PINECONE_API_KEY/OPENAI_API_KEY isn't
-    configured, no documents were found, or a step fails. Never raises.
+    {"upserted": 0, "error": "..."} if PINECONE_API_KEY isn't configured,
+    embedding fails (e.g. OPENAI_API_KEY isn't configured, for
+    EMBEDDING_PROVIDER=openai), no documents were found, or a step fails.
+    Never raises.
     """
     settings = get_settings()
     docs_path = docs_path or settings.sample_docs_path
@@ -134,15 +142,16 @@ def query_pinecone(query: str, top_k: int = 5) -> dict:
     """Embed `query` and return the top_k most similar chunks from Pinecone.
 
     Returns {"matches": [{"id", "text", "metadata", "score"}, ...], "error": None}
-    on success, or {"matches": [], "error": "..."} if PINECONE_API_KEY/
-    OPENAI_API_KEY isn't configured, or the query fails — never raises,
-    matching the world_bank.py/fred.py graceful-error convention.
+    on success, or {"matches": [], "error": "..."} if PINECONE_API_KEY isn't
+    configured, embedding fails (e.g. OPENAI_API_KEY isn't configured, for
+    EMBEDDING_PROVIDER=openai), or the query fails — never raises, matching
+    the world_bank.py/fred.py graceful-error convention.
     """
     settings = get_settings()
 
     try:
         client = _get_pinecone_client()
-        query_vector = get_openai_embedding(query)
+        query_vector = get_embedding(query)
         index = client.Index(settings.pinecone_index_name)
         response = index.query(vector=query_vector, top_k=top_k, include_metadata=True)
     except Exception as exc:

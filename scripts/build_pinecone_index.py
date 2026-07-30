@@ -19,6 +19,10 @@ from pathlib import Path
 # current working directory it's launched from.
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
+from dotenv import load_dotenv  # noqa: E402
+
+load_dotenv()
+
 from src.rag.pinecone_store import build_pinecone_index  # noqa: E402
 
 if __name__ == "__main__":

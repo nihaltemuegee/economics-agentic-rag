@@ -65,7 +65,23 @@ Work through these in order. Do not start a version until the prior one is confi
       this work is what they consider V8. No retriever used any of this yet.
 - [x] **V9** — Pinecone cloud vector search (`src/rag/pinecone_store.py`,
       `scripts/build_pinecone_index.py`), wired into `get_retriever()` behind
-      `VECTOR_BACKEND=pinecone`
+      `VECTOR_BACKEND=pinecone`. Superseded by V10 below — the graph no longer calls
+      `get_retriever()` at all, though it still exists and still works.
+- [x] **V10** — Retrieval backend router (`src/rag/retrieval_router.py`) — the graph
+      (`src/graph/nodes.py`) now calls `retrieve_documents()` instead of any
+      retriever directly, so `VECTOR_BACKEND` selection and the "keep the output
+      shape identical across backends" contract live in exactly one place.
+- [x] **V11** — Retrieval comparison evaluation (`evaluation/compare_retrievers.py`,
+      `evaluation/retrieval_eval_questions.json`) — a separate, smaller eval from V6's
+      agent-level one, scoring retrieval quality specifically (`top_1_source_match`,
+      `top_3_source_match`, `avg_relevant_results`) across whichever backends are
+      actually available.
+- [x] **"V8 completion"** — the user later reported "Version 8 is incomplete" when
+      `python scripts/build_chroma_index.py` didn't exist. `src/rag/chroma_store.py` was
+      genuinely still just the "not implemented" stub from V10 at that point — this filled
+      it in for real: `build_chroma_index()`, `query_chroma()`, `scripts/build_chroma_index.py`,
+      plus `chroma_persist_dir`/`chroma_collection_name` config. Chroma is now on equal footing
+      with Pinecone (V9).
 
 V1 is built and verified (`pytest` passes, `/health` and `/ask` work end to end, and the
 classifier correctly routes `concept_explanation`, `country_comparison`, `time_series`,
@@ -271,6 +287,182 @@ future version (Chroma, or anything else touching retrieval) needs to follow the
   (`chunking.py`, `embeddings.py`, `pinecone_store.py`) together under one "Vector search
   (optional, opt-in)" bullet in Data sources, not just Pinecone in isolation, so a reader isn't
   confused by Pinecone referencing config/concepts that were never introduced.
+
+V10 is built and verified. `query_chroma` didn't exist before this version — flagged clearly
+before building anything, then resolved with a minimal stub (`src/rag/chroma_store.py`) that
+always returns `{"matches": [], "error": "VECTOR_BACKEND=chroma is not implemented yet..."}`,
+matching `query_pinecone()`'s shape so `retrieval_router.py` can treat both identically. This
+is a **positive behavior change** worth knowing about: before V10, `VECTOR_BACKEND=chroma`
+silently fell back to keyword retrieval via `get_retriever()`, with no indication anything was
+different. After V10, since the graph calls `retrieve_documents()` instead, `chroma` now
+surfaces a clear "not implemented" error in `answer`/`evidence` — verified live. `get_retriever()`
+itself is untouched and still falls back silently for `"chroma"`; it's just no longer what the
+graph calls.
+
+**The output-format requirement forced a design decision worth knowing about**: the router's
+required shape (`{"source", "chunk", "preview", "score"}`) only carries truncated preview text,
+but `grade_documents()`/`generate_answer()` need full text to ground the actual answer. Rather
+than rewrite those two functions, `retrieve_econ_docs()` reconstructs lightweight `Document`
+objects from the router's output (`page_content = preview`), so both functions work completely
+unchanged. This is lossy in principle (truncated to 280 chars vs. full chunk text) but the
+project's actual `data/economic_docs/*.md` chunks are only 142-320 chars each (see V8's chunking
+sanity-check), so in practice almost nothing is lost — flagged as a real tradeoff, not hidden,
+in case a future larger document set makes the truncation actually matter. `grade_documents()`
+was also updated to carry `"score"` through its re-filtering step (via `Document.metadata`),
+since it independently rebuilds the evidence list and would otherwise silently drop the field
+`retrieve_econ_docs()` just added.
+
+`get_retriever()` (`src/rag/retriever.py`) is no longer called anywhere in `src/graph/` — it's
+still tested (`tests/test_retriever.py`) and still a valid, correct utility for anyone wanting
+the `Document`/`.invoke()` object interface rather than flat dicts, but it's not "the" retrieval
+path for the live API anymore. Don't delete it without checking `tests/test_retriever.py` and
+`src/rag/pinecone_store.py`'s docstring references first.
+
+V11 is built and verified. `evaluate_backend()`/`run_comparison()` in
+`evaluation/compare_retrievers.py` call `retrieve_documents()` once per
+(backend, question) pair, temporarily forcing `VECTOR_BACKEND` via `os.environ` +
+`get_settings.cache_clear()` for the duration of each call (restored immediately after,
+in a `finally` block) — this reuses V10's router as the single source of truth for
+retrieval, rather than duplicating per-backend query logic in the eval script.
+
+**"If available" is implemented via the router's own error convention, not separate
+per-backend checks.** A backend counts as unavailable only if *every one* of the 10
+questions comes back as that backend's single-item error shape
+(`str(result[0]["source"]).endswith("_error")` — see `_is_backend_error()`); it's then
+skipped from the printed table entirely rather than shown as a meaningless all-zero row.
+Right now this means Chroma is *always* skipped (the stub in `src/rag/chroma_store.py`
+errors unconditionally) and Pinecone is skipped unless a real `PINECONE_API_KEY` is
+configured and `scripts/build_pinecone_index.py` has actually been run — verified live in
+this environment, where both are skipped and only `keyword` appears in the table. A
+backend that fails on only *some* questions (a transient network blip, say) still gets
+scored on the rest — those individual failed questions are excluded from its average
+rather than counted as a wrong-retrieval zero, since "couldn't retrieve" and "retrieved
+the wrong thing" are different failure modes and conflating them would understate a
+backend that's mostly working.
+
+**The keyword backend's real 70%/100%/2.50 result (top-1/top-3/avg-relevant, from the
+10 `evaluation/retrieval_eval_questions.json` questions) is a genuine finding, not a
+tuning target or an eval bug** — verified by hand which 3 questions miss top-1 and why
+(e.g. "How are unemployment and inflation related?" ranks `supply_and_demand.md` first).
+Don't "fix" the keyword retriever's ranking to chase a higher score here; the whole point
+of this comparison is to honestly expose where keyword-overlap falls short, motivating
+Pinecone/Chroma as the actual fix. If a future version tunes `SimpleMarkdownRetriever`'s
+scoring, re-run `compare_retrievers.py` to confirm it actually helped rather than assuming.
+
+Tests (`tests/test_compare_retrievers.py`) mock `_retrieve_with_backend` directly rather
+than going through real `VECTOR_BACKEND` env manipulation + settings-cache juggling —
+same reasoning as V6's `evaluate_one()` tests: the scoring/skip logic is what's actually
+worth unit-testing fast and deterministically, while the live env-switching mechanism was
+verified by hand (`python evaluation/compare_retrievers.py`), not re-tested at the unit
+level.
+
+**Chroma implementation (completing V8's stub) is built and verified.** Mirrors
+`pinecone_store.py`'s design exactly: `build_chroma_index(docs_path=None, on_progress=None)`
+and `query_chroma(query, top_k=5)`, both returning the same `{"error": ...}`-on-failure /
+real-data-on-success shape. Key differences from Pinecone, both deliberate:
+
+- **No API key of its own.** Chroma is a local, on-disk index (`chromadb.PersistentClient`,
+  persisted at `CHROMA_PERSIST_DIR`, default `data/chroma_db`, gitignored) — only
+  `OPENAI_API_KEY` is needed, for embeddings. `create_pinecone_index_if_needed()`'s
+  equivalent check doesn't exist for Chroma at all; `_get_chroma_collection()` just opens
+  or creates the collection directly, no separate "does the index exist" step needed.
+- **`on_progress` callback**, not print statements baked into the store module. The 4
+  requested progress messages (loading documents, creating chunks, creating embeddings,
+  storing in Chroma) are reported via an optional callback `build_chroma_index()` calls at
+  each real step, defaulting to a no-op — `scripts/build_chroma_index.py` passes `print`.
+  This keeps `chroma_store.py` itself silent when called from tests or other code, while
+  still giving the CLI script genuine (not faked/instant) progress output. "Loading
+  documents" and "creating chunks" are printed back-to-back around one
+  `load_and_chunk_documents()` call, since that function does both in one step — chunking.py
+  wasn't split into two functions just for this, since that would be a bigger, riskier
+  change to already-tested V8 code for a cosmetic script-output reason.
+- **Collection uses `metadata={"hnsw:space": "cosine"}`** to match Pinecone's `metric="cosine"`
+  index — so both backends compare OpenAI embeddings the same way. Chroma's `query()` returns
+  *distance* (lower = more similar), the opposite direction from Pinecone's *similarity*
+  (higher = more similar) — passed through as-is into `"score"`, documented clearly in
+  `query_chroma()`'s docstring since nothing currently compares scores numerically across
+  backends (only ranks within one backend's own result list), but it would matter the moment
+  something did.
+
+**A real, separate bug found and fixed while investigating this**: none of
+`scripts/build_pinecone_index.py`, `evaluation/run_evaluation.py`, or
+`evaluation/compare_retrievers.py` ever called `load_dotenv()` — only `src/tools/fred.py` and
+`app/main.py` do. `run_evaluation.py` "accidentally" worked anyway because importing the graph
+transitively imports `fred.py`, triggering its module-level `load_dotenv()` as a side effect;
+`compare_retrievers.py`'s import chain (`retrieval_router` → `chroma_store`/`pinecone_store`/
+`retriever`) never touches `fred.py`, so it had **no** working `.env` loading at all — a real,
+latent bug that would silently ignore a correctly-configured `.env` for anyone running it
+standalone. Fixed by adding `load_dotenv()` to all three scripts' own entry points (plus the
+new `build_chroma_index.py`), not to `pinecone_store.py`/`chroma_store.py`/`config.py`
+themselves — deliberately, since the user said "do not change Pinecone" for this task, and
+adding `load_dotenv()` to a script's bootstrap is not a change to Pinecone's behavior, only to
+how its script loads config. Flagged this clearly before doing it rather than silently
+touching files beyond what was asked.
+
+**A real `OPENAI_API_KEY` appeared in `.env` between sessions** (previously always blank).
+Treat it as sensitive — never print `settings.openai_api_key` or otherwise echo it. It also
+means tests/scripts that don't explicitly mock `embed_texts`/`get_openai_embedding` will now
+attempt *real* OpenAI network calls instead of failing fast on "key not configured" — this
+surfaced as a live test failure (`test_chroma_backend_returns_clear_not_implemented_error`,
+since deleted/replaced) that hit a real `429 insufficient_quota` error instead of the expected
+stub text. If a future test in this repo starts making unexpected network calls, check
+whether it was written assuming a key would always be absent.
+
+**Local embedding provider added (post-V11), triggered by a real `429 insufficient_quota`
+error while building the Chroma index** — the `OPENAI_API_KEY` present in `.env` (see above)
+belongs to an account with no available credits. Rather than requiring a funded OpenAI
+account just to try vector search, `EMBEDDING_PROVIDER` (`openai`/`local`) now selects between
+OpenAI's embeddings API and a local `sentence-transformers` model (`all-MiniLM-L6-v2`, 384
+dimensions), added to `requirements-vector.txt`.
+
+`src/rag/embeddings.py` grew a provider-agnostic `get_embedding(text)`/`embed_texts(texts)`
+pair that dispatches on `settings.embedding_provider`, sitting alongside (not replacing) the
+provider-specific `get_openai_embedding()`/`get_local_embedding()`. `pinecone_store.py` and
+`chroma_store.py` were both switched from calling `get_openai_embedding()` directly to calling
+`get_embedding()`, so `VECTOR_BACKEND=chroma`/`pinecone` now works with whichever provider is
+configured, without either store module needing to know which one that is. The local model is
+lazily imported and cached in a module-level dict (`_local_model_cache`) so
+`sentence-transformers` stays a true optional dependency and the model loads from disk only
+once per process.
+
+**The critical correctness fix: Pinecone index dimension must follow the embedding provider,
+not just the OpenAI model.** `_embedding_dimension()` used to take `settings.openai_embedding_model`
+and look up 1536/3072 accordingly; it now takes the whole `settings` object and checks
+`embedding_provider` first, returning 384 for `local` before ever consulting the OpenAI model
+lookup. Missing this would size a Pinecone index for 1536-dim vectors while actually upserting
+384-dim local embeddings — not a graceful error, a hard dimension-mismatch failure on every
+upsert. Caught by tracing the full call chain before any user hit it, not from a bug report;
+`test_create_index_local_embedding_provider_uses_384_dimensions` in
+`tests/test_pinecone_store.py` locks this in.
+
+**Two bugs found while testing this, both about `.env`/settings leaking into places that
+assume a clean baseline:**
+
+- `scripts/build_chroma_index.py` needed its own `load_dotenv()` call added, same root cause
+  as the pre-existing bug documented above for the other scripts — it wasn't in the original
+  list of three fixed then because it didn't exist yet at the time.
+- The developer's own real `.env` has `EMBEDDING_PROVIDER=local` set (to work around the
+  quota issue), and since `src/tools/fred.py`'s module-level `load_dotenv()` loads it
+  transitively into *any* test that imports the graph, `EMBEDDING_PROVIDER=local` was ambient
+  in the test process — silently overriding tests that assumed the OpenAI path
+  (`test_build_chroma_index_missing_openai_key_returns_clear_error` and others started failing
+  with "sentence-transformers is not installed" instead of the expected `OPENAI_API_KEY`
+  message). Fixed by having the autouse `_clear_settings_cache` fixture in
+  `tests/test_embeddings.py`, `tests/test_pinecone_store.py`, and `tests/test_chroma_store.py`
+  explicitly `monkeypatch.setenv("EMBEDDING_PROVIDER", "openai")` as a pinned baseline, rather
+  than relying on whatever happens to be in the developer's `.env`. **General lesson for this
+  repo: any test file whose behavior branches on a `.env`-configurable setting must pin that
+  setting explicitly in its own fixture** — don't assume `.env.example`'s default is what's
+  actually in `.env` during a test run.
+
+Tests: `tests/test_embeddings.py` covers `get_embedding()`/`embed_texts()` dispatch for both
+providers, local-model caching, and the "package not installed" error path
+(`pytest.importorskip("sentence_transformers")` guards the success-path tests; the "not
+installed" test runs unconditionally in this environment, where the package genuinely isn't
+installed). `tests/test_pinecone_store.py` and `tests/test_chroma_store.py` got their
+`get_openai_embedding` patch targets updated to `get_embedding` (the function actually called
+now) plus new tests for provider-aware dimension sizing and progress messages. 163 passed, 3
+skipped (sentence-transformers not installed here) as of this task.
 
 ## How to work on a version
 
