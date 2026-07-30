@@ -1,0 +1,10 @@
+# Optional dependencies for vector search (embeddings + Chroma/Pinecone).
+#
+# Not required to run the base project — install only when adding vector
+# retrieval on top of the existing keyword retriever:
+#   pip install -r requirements.txt -r requirements-vector.txt
+
+chromadb
+openai
+pinecone
+python-dotenv
