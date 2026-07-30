@@ -3,8 +3,18 @@
 # Not required to run the base project — install only when adding vector
 # retrieval on top of the existing keyword retriever:
 #   pip install -r requirements.txt -r requirements-vector.txt
+#
+# numpy/torch/transformers/sentence-transformers are pinned to a compatible
+# set for machines that can't install torch>=2.4 (e.g. pip only offering
+# torch up to 2.2.2 for the local Python/platform combo). If your machine
+# can install newer torch, these pins are still safe — just more conservative
+# than latest.
 
+numpy==1.26.4
+torch==2.2.2
+transformers==4.41.2
+sentence-transformers==2.7.0
 chromadb
 openai
-pinecone
 python-dotenv
+pinecone
