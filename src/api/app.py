@@ -27,6 +27,7 @@ class QuestionResponse(BaseModel):
     evidence: list[dict] = []
     calculation_result: str | None = None
     data_result: Any = None
+    chart: dict | None = None
     answer_valid: bool | None = None
 
 
@@ -45,5 +46,6 @@ def ask(request: QuestionRequest) -> QuestionResponse:
         evidence=result.get("evidence", []),
         calculation_result=result.get("calculation_result"),
         data_result=result.get("data_result"),
+        chart=result.get("chart"),
         answer_valid=result.get("answer_valid"),
     )

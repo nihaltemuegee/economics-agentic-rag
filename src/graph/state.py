@@ -23,6 +23,11 @@ class EconomicsAgentState(TypedDict, total=False):
     # {"error": ...} dict) — see fred_lookup() in nodes.py.
     data_result: Optional[Any]
 
+    # JSON-ready line chart payload (see src/tools/chart_utils.py), only set
+    # for a single-series time-series result with 2+ data points — None
+    # otherwise, including on any tool error or missing API key.
+    chart: Optional[dict]
+
     documents: list[Any]
     evidence: list[dict]
 

@@ -7,6 +7,7 @@ from typing import Any
 from src.prompts import ECONOMICS_ANSWER_PROMPT, OUT_OF_SCOPE_RESPONSE, UNSAFE_PREDICTION_RESPONSE
 from src.rag.retriever import get_retriever
 from src.tools import fred, world_bank
+from src.tools.chart_utils import build_line_chart_payload
 from src.tools.economic_math import (
     inflation_rate_from_cpi,
     percent_change,
@@ -277,15 +278,21 @@ def world_bank_lookup(state: dict[str, Any]) -> dict[str, Any]:
     United States if no country is named, and to the single most recent
     published value if no year range is named. Looks up at most two
     countries, since that's all a "compare X and Y" question needs.
+
+    Only builds a chart when exactly one country was looked up and it has a
+    real multi-point series — a single line chart can't fairly represent a
+    two-country comparison, and a single most-recent value isn't a series.
     """
     question = state["question"].lower()
     indicator_code, indicator_label = _detect_indicator(question)
     start_year, end_year = _detect_year_range(question)
 
     country_names = [name for name in COUNTRY_NAMES if name in question] or ["united states"]
+    countries_to_look_up = country_names[:2]
 
     summaries = []
-    for name in country_names[:2]:
+    chart = None
+    for name in countries_to_look_up:
         country_code = world_bank.resolve_country_code(name)
         result = world_bank.fetch_world_bank_indicator(country_code, indicator_code, start_year, end_year)
 
@@ -306,7 +313,19 @@ def world_bank_lookup(state: dict[str, Any]) -> dict[str, Any]:
             )
             summaries.append(f"{result['country']}: {indicator_label} — {series}")
 
-    return {"data_result": " | ".join(summaries) + " (source: World Bank Open Data)"}
+            if len(countries_to_look_up) == 1:
+                chart = build_line_chart_payload(
+                    title=f"{indicator_label} — {result['country']}",
+                    x_values=[point["year"] for point in points],
+                    y_values=[point["value"] for point in points],
+                    y_label=indicator_label,
+                    source="World Bank Open Data",
+                )
+
+    return {
+        "data_result": " | ".join(summaries) + " (source: World Bank Open Data)",
+        "chart": chart,
+    }
 
 
 def _detect_fred_series(question: str) -> str:
@@ -330,7 +349,9 @@ def fred_lookup(state: dict[str, Any]) -> dict[str, Any]:
     Triggered when the question mentions FRED, or is classified as
     fred_time_series. Always returns a structured data_result — including a
     clear error dict if FRED_API_KEY isn't set — instead of silently
-    falling back to local RAG.
+    falling back to local RAG. Only builds a chart when data actually came
+    back (chart stays None on any error, including a missing API key) and
+    there are at least two observations to plot.
     """
     question = state["question"].lower()
     series_id = _detect_fred_series(question)
@@ -338,7 +359,7 @@ def fred_lookup(state: dict[str, Any]) -> dict[str, Any]:
     start_date = f"{start_year}-01-01" if start_year else None
     end_date = f"{end_year}-12-31" if end_year else None
 
-    update: dict[str, Any] = {}
+    update: dict[str, Any] = {"chart": None}
     if state.get("query_type") != "fred_time_series":
         update["query_type"] = "fred_time_series"
         update["blocked"] = False
@@ -348,11 +369,20 @@ def fred_lookup(state: dict[str, Any]) -> dict[str, Any]:
     if "error" in result:
         update["data_result"] = {"source": "FRED", "error": result["error"], "series_id": series_id}
     else:
+        observations = result["observations"]
         update["data_result"] = {
             "source": "FRED",
             "series_id": series_id,
-            "observations": result["observations"],
+            "observations": observations,
         }
+        if len(observations) >= 2:
+            update["chart"] = build_line_chart_payload(
+                title=f"{series_id} (FRED)",
+                x_values=[point["date"] for point in observations],
+                y_values=[point["value"] for point in observations],
+                y_label=series_id,
+                source="FRED",
+            )
 
     return update
 

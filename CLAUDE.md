@@ -55,7 +55,7 @@ Work through these in order. Do not start a version until the prior one is confi
 - [x] **V2** — Economic calculation tools
 - [x] **V3** — World Bank API tool
 - [x] **V4** — FRED API tool
-- [ ] **V5** — Charts / time-series output
+- [x] **V5** — Charts / time-series output
 - [ ] **V6** — Evaluation system
 - [ ] **V7** — GitHub-ready final project
 
@@ -157,6 +157,23 @@ wraps whatever `fetch_fred_series` returns with `"source": "FRED"`, so the final
 World Bank has no equivalent placeholder-key trap since `world_bank.py` needs no API key at
 all — this class of bug is FRED-specific (and would recur for any future source that ships a
 placeholder default in `.env.example`).
+
+V5 is built and verified: `src/tools/chart_utils.py` has `build_line_chart_payload(title,
+x_values, y_values, y_label=None, source=None)`, returning `{"type": "line", "title": ...,
+"x": [...], "y": [...], "y_label": ..., "source": ...}` — no plotting library, just a plain
+JSON-ready dict. `world_bank_lookup` and `fred_lookup` (`src/graph/nodes.py`) both call it and
+set a new `chart` field, added to `state.py` and `app.py`'s response model.
+
+**Deliberate scope limit:** `build_line_chart_payload` only takes one x/y series, so `chart`
+is only populated for a genuine single-series time series: a `time_series` question (single
+World Bank country) or a `fred_time_series` question, each with 2+ data points. It stays
+`None` for `country_comparison` (two countries — one line can't represent both fairly), a
+single most-recent-value lookup (one point isn't a series), and any tool error including a
+missing/placeholder `FRED_API_KEY` — satisfying "chart = null when data is unavailable"
+without needing a special case, since the error branches in both lookup nodes never reach the
+chart-building code at all. If a future version adds multi-series/country_comparison chart
+support, it needs a new payload shape (a list of series, not flat `x`/`y`) — don't try to
+force it into `build_line_chart_payload`'s single-series signature.
 
 ## How to work on a version
 

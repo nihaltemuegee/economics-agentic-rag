@@ -25,6 +25,15 @@ SAMPLE_FRED_PAYLOAD = {
     ]
 }
 
+SAMPLE_PAYLOAD_MULTI_POINT = [
+    {"page": 1, "pages": 1, "per_page": 100, "total": 3},
+    [
+        {"indicator": {"id": "NY.GDP.MKTP.KD.ZG"}, "country": {"id": "DE", "value": "Germany"}, "value": 1.14, "date": "2018"},
+        {"indicator": {"id": "NY.GDP.MKTP.KD.ZG"}, "country": {"id": "DE", "value": "Germany"}, "value": 0.98, "date": "2019"},
+        {"indicator": {"id": "NY.GDP.MKTP.KD.ZG"}, "country": {"id": "DE", "value": "Germany"}, "value": -4.13, "date": "2020"},
+    ],
+]
+
 
 def _mock_response(payload):
     mock = Mock()
@@ -131,11 +140,28 @@ def test_get_gdp_growth_question_is_time_series_and_calls_world_bank():
     assert "NY.GDP.MKTP.KD.ZG" in url
     assert params["date"] == "2018:2023"
     assert result["data_result"] is not None
+    # SAMPLE_PAYLOAD is a single data point — not a real series — so no chart.
+    assert result["chart"] is None
+
+
+def test_single_country_time_series_with_multi_point_data_includes_chart():
+    graph = build_graph()
+    with patch.object(world_bank.requests, "get", return_value=_mock_response(SAMPLE_PAYLOAD_MULTI_POINT)):
+        result = graph.invoke({"question": "Get GDP growth for Germany from 2018 to 2020."})
+
+    assert result["chart"] == {
+        "type": "line",
+        "title": "GDP growth (annual %) — Germany",
+        "x": ["2018", "2019", "2020"],
+        "y": [1.14, 0.98, -4.13],
+        "y_label": "GDP growth (annual %)",
+        "source": "World Bank Open Data",
+    }
 
 
 def test_compare_inflation_turkey_germany_question_is_country_comparison():
     graph = build_graph()
-    with patch.object(world_bank.requests, "get", return_value=_mock_response(SAMPLE_PAYLOAD)) as mock_get:
+    with patch.object(world_bank.requests, "get", return_value=_mock_response(SAMPLE_PAYLOAD_MULTI_POINT)) as mock_get:
         result = graph.invoke({"question": "Compare inflation in Turkey and Germany from 2018 to 2023."})
 
     assert result["query_type"] == "country_comparison"
@@ -147,6 +173,10 @@ def test_compare_inflation_turkey_germany_question_is_country_comparison():
     for call in mock_get.call_args_list:
         assert "FP.CPI.TOTL.ZG" in call.args[0]
         assert call.kwargs["params"]["date"] == "2018:2023"
+
+    # Two countries, even with multi-point data each — a single line chart
+    # can't represent both, so no chart is built.
+    assert result["chart"] is None
 
 
 def test_show_unemployment_germany_question_is_time_series():
@@ -255,6 +285,14 @@ def test_fred_unemployment_question_calls_fred_tool(monkeypatch):
         {"date": "2023-01-01", "value": 3.4},
         {"date": "2023-02-01", "value": 3.6},
     ]
+    assert result["chart"] == {
+        "type": "line",
+        "title": "UNRATE (FRED)",
+        "x": ["2023-01-01", "2023-02-01"],
+        "y": [3.4, 3.6],
+        "y_label": "UNRATE",
+        "source": "FRED",
+    }
 
 
 def test_fred_federal_funds_question_calls_fred_tool(monkeypatch):
@@ -308,6 +346,7 @@ def test_fred_question_with_missing_api_key_returns_clear_error_not_silent_fallb
     }
     assert "FRED_API_KEY" in result["data_result"]["error"]
     assert "FRED_API_KEY" in result["answer"] or "not set" in result["answer"].lower()
+    assert result["chart"] is None
 
 
 def test_fred_question_with_placeholder_api_key_returns_clear_error_not_silent_fallback(monkeypatch):
@@ -324,3 +363,4 @@ def test_fred_question_with_placeholder_api_key_returns_clear_error_not_silent_f
         "error": "FRED_API_KEY is not configured. Add a real key to your .env file.",
         "series_id": fred.UNRATE,
     }
+    assert result["chart"] is None
