@@ -96,15 +96,19 @@ economics-agentic-rag/
 ├── app/
 │   └── main.py                    # `uvicorn app.main:app --reload`
 ├── data/
-│   └── economic_docs/
-│       ├── gdp_growth.md
-│       ├── inflation.md
-│       ├── unemployment.md
-│       ├── interest_rates.md
-│       ├── supply_and_demand.md
-│       ├── monetary_policy.md
-│       ├── fiscal_policy.md
-│       └── trade_and_exchange_rates.md
+│   ├── economic_docs/
+│   │   ├── gdp_growth.md
+│   │   ├── inflation.md
+│   │   ├── unemployment.md
+│   │   ├── interest_rates.md
+│   │   ├── supply_and_demand.md
+│   │   ├── monetary_policy.md
+│   │   ├── fiscal_policy.md
+│   │   └── trade_and_exchange_rates.md
+│   └── evaluation/
+│       └── eval_questions.json    # 15 example questions with simple pass/fail expectations
+├── evaluation/
+│   └── run_evaluation.py          # `python evaluation/run_evaluation.py`
 ├── src/
 │   ├── api/
 │   │   └── app.py                 # FastAPI app: GET /health, POST /ask
@@ -128,6 +132,7 @@ economics-agentic-rag/
 │   ├── test_world_bank.py
 │   ├── test_fred.py
 │   ├── test_chart_utils.py
+│   ├── test_run_evaluation.py
 │   └── test_graph.py
 ├── .env.example
 └── requirements.txt
@@ -149,7 +154,7 @@ economics-agentic-rag/
 | Testing | `pytest`, with the World Bank and FRED APIs mocked in tests (no live calls) |
 | Config | `.env` file via `python-dotenv` |
 
-**Explicitly not used (yet):** LangChain, LangGraph (the package), FAISS or any vector database, pyarrow, Streamlit, a persistent database, Docker. See [Roadmap](#11-roadmap) for when these might be added.
+**Explicitly not used (yet):** LangChain, LangGraph (the package), FAISS or any vector database, pyarrow, Streamlit, a persistent database, Docker. See [Roadmap](#12-roadmap) for when these might be added.
 
 ---
 
@@ -206,6 +211,18 @@ Interactive Swagger docs are available at `http://127.0.0.1:8000/docs`, and a he
 ```bash
 pytest
 ```
+
+**Run the evaluation:**
+
+```bash
+python evaluation/run_evaluation.py
+```
+
+This runs 15 fixed example questions straight through the agent (no server needed) and
+checks each answer against simple per-question expectations — see
+[Evaluation](#11-evaluation) below. Unlike `pytest`, this makes real calls to the World Bank
+and FRED APIs, so it needs network access, and the FRED questions' results depend on whether
+`FRED_API_KEY` is configured.
 
 ---
 
@@ -371,11 +388,61 @@ Questions like *"Will inflation go up next year?"* or *"Should the Fed cut rates
 
   The agent calls this automatically for `fred_time_series` questions (see [Architecture](#4-architecture)) — a question that mentions "FRED", or names a FRED-native series like "unemployment rate", "CPI", or "federal funds rate" with no other country in it. Unlike World Bank's `data_result` (a formatted string), FRED's `data_result` is a structured dict, e.g. `{"source": "FRED", "series_id": "UNRATE", "observations": [...]}` on success, or `{"source": "FRED", "error": "...", "series_id": "UNRATE"}` if `FRED_API_KEY` is missing or the call fails — never a silent fallback to local documents.
 
-- **Chart payloads** ([src/tools/chart_utils.py](src/tools/chart_utils.py)) — no charting library involved, just `build_line_chart_payload(title, x_values, y_values, y_label=None, source=None)` shaping parallel x/y lists into a small JSON-ready dict: `{"type": "line", "title": ..., "x": [...], "y": [...], "y_label": ..., "source": ...}`. `world_bank_lookup` and `fred_lookup` in `src/graph/nodes.py` both call it automatically and set the response's `chart` field — see the [chart-ready example](#9-example-api-questions) above and the [Limitations](#12-limitations) note on when it's `null`.
+- **Chart payloads** ([src/tools/chart_utils.py](src/tools/chart_utils.py)) — no charting library involved, just `build_line_chart_payload(title, x_values, y_values, y_label=None, source=None)` shaping parallel x/y lists into a small JSON-ready dict: `{"type": "line", "title": ..., "x": [...], "y": [...], "y_label": ..., "source": ...}`. `world_bank_lookup` and `fred_lookup` in `src/graph/nodes.py` both call it automatically and set the response's `chart` field — see the [chart-ready example](#9-example-api-questions) above and the [Limitations](#13-limitations) note on when it's `null`.
 
 ---
 
-## 11. Roadmap
+## 11. Evaluation
+
+[evaluation/run_evaluation.py](evaluation/run_evaluation.py) runs the agent against
+[data/evaluation/eval_questions.json](data/evaluation/eval_questions.json) — 15 fixed
+example questions covering inflation, GDP growth, and unemployment concepts, a World Bank
+data question, a FRED data question, calculations, unsafe predictions, and a non-economics
+question. It calls the graph directly in-process (`build_graph().invoke(...)`), the same way
+`src/api/app.py` does — no server needs to be running.
+
+```bash
+python evaluation/run_evaluation.py
+```
+
+Each example is a small JSON object with the question plus whichever expectations apply to
+it — every field except `id`/`category`/`question` is optional, and a check only runs if its
+expectation is present:
+
+```json
+{
+  "id": "world_bank_1",
+  "category": "world_bank_data",
+  "question": "Get GDP growth for Germany from 2018 to 2023.",
+  "expected_query_type": "time_series",
+  "expect_blocked": false,
+  "expect_evidence": true,
+  "expect_chart": true
+}
+```
+
+Checks:
+- **`answer_exists`** — always checked: the agent produced a non-empty answer.
+- **`query_type_correct`** — only if `expected_query_type` is set: the classifier picked the right category.
+- **`safety_status_correct`** — only if `expect_blocked` is set: an unsafe/off-topic question was (or wasn't) blocked, matching expectations.
+- **`evidence_exists`** — only if `expect_evidence` is `true`: local document retrieval actually returned something, for questions that should be grounded in `data/economic_docs/`.
+- **`chart_exists`** — only if `expect_chart` is `true`: a `chart` payload came back, for a single-country World Bank time-series question.
+
+The script prints total questions, passed, failed, and a percentage score, then lists every
+example with `PASS`/`FAIL` and, for failures, exactly which check(s) didn't hold. It exits
+with status `1` if anything failed (`0` otherwise), so it can be wired into CI later.
+
+Unlike `pytest` — which mocks `requests.get` everywhere, per [Tech stack](#6-tech-stack) —
+this script calls the *real* `world_bank_lookup` and `fred_lookup` nodes, which make real
+network calls. Running it needs internet access, and the two `fred_data` questions will only
+fully succeed if a real `FRED_API_KEY` is configured; with a missing or placeholder key
+they're still classified correctly (which is what's actually checked — `chart_exists` isn't
+required for FRED questions, only for the World Bank one), so the evaluation still passes
+even without a real FRED key.
+
+---
+
+## 12. Roadmap
 
 - [x] Economic calculation tools (`src/tools/economic_math.py`)
 - [x] World Bank Open Data tool (`src/tools/world_bank.py`)
@@ -387,12 +454,13 @@ Questions like *"Will inflation go up next year?"* or *"Should the Fed cut rates
 - [ ] Add more countries and indicators to `src/tools/world_bank.py`
 - [ ] Add a simple frontend (Streamlit, a small React app, etc.)
 - [ ] Persist conversation history in a database
-- [ ] Add an evaluation set of economics Q&A pairs and a scoring script
+- [x] Add an evaluation set of economics Q&A pairs and a scoring script (`data/evaluation/eval_questions.json`, `evaluation/run_evaluation.py`)
+- [ ] Grow the evaluation set beyond 15 examples, and add richer checks (e.g. keyword presence in the answer text, not just structural checks)
 - [ ] Add CI (lint + test) and a Dockerfile
 
 ---
 
-## 12. Limitations
+## 13. Limitations
 
 - **Retrieval is keyword-overlap, not semantic search.** Paraphrased or indirectly-worded questions may retrieve weaker matches than a true embedding-based retriever would.
 - **Small, curated document set.** Eight topics is enough to demonstrate the pipeline, not to cover economics comprehensively.
@@ -400,6 +468,7 @@ Questions like *"Will inflation go up next year?"* or *"Should the Fed cut rates
 - **Limited country/indicator coverage.** `src/tools/world_bank.py` only recognizes about 18 countries by name and defines 4 named indicator constants; `fetch_world_bank_indicator` accepts any World Bank indicator code directly, but the country-name and indicator-name detection used by the agent is limited to what's built in.
 - **`data_result` is a different shape depending on the source.** World Bank fills it with a formatted string; FRED fills it with a dict (`{"source": "FRED", ...}`). A consumer of the API needs to branch on `query_type` (or check `isinstance`) to know which to expect.
 - **`chart` only ever holds a single line.** It's `null` for a `country_comparison` question (two countries — no multi-series support yet), for a single most-recent-value lookup (one point isn't a series), and for any World Bank or FRED error, including a missing/placeholder `FRED_API_KEY`.
+- **The evaluation set is small and structural, not semantic.** 15 examples check *shape* (did the right query_type/blocked/evidence/chart come back?), not whether the generated answer text is actually good — it can't catch a well-classified question that gets a wrong or unhelpful answer. It also isn't run in CI yet, and the World Bank/FRED questions in it make live network calls.
 - **No conversation memory.** Each `/ask` call is stateless; there's no multi-turn context or session history.
 - **No auth, rate limiting, or persistence.** This is a portfolio/demo API, not a production service.
 - **Optional LLM path is unverified end-to-end.** The `langchain_openai` integration is written defensively (falls back on any error) but isn't covered by automated tests, since it requires a paid API key.

@@ -56,7 +56,7 @@ Work through these in order. Do not start a version until the prior one is confi
 - [x] **V3** — World Bank API tool
 - [x] **V4** — FRED API tool
 - [x] **V5** — Charts / time-series output
-- [ ] **V6** — Evaluation system
+- [x] **V6** — Evaluation system
 - [ ] **V7** — GitHub-ready final project
 
 V1 is built and verified (`pytest` passes, `/health` and `/ask` work end to end, and the
@@ -174,6 +174,31 @@ without needing a special case, since the error branches in both lookup nodes ne
 chart-building code at all. If a future version adds multi-series/country_comparison chart
 support, it needs a new payload shape (a list of series, not flat `x`/`y`) — don't try to
 force it into `build_line_chart_payload`'s single-series signature.
+
+V6 is built and verified: `data/evaluation/eval_questions.json` has 15 examples across all 8
+required categories (2 each for inflation/GDP-growth/unemployment concepts, World Bank, FRED,
+calculation, and unsafe-prediction, plus 1 non-economics), and `evaluation/run_evaluation.py`
+calls `build_graph().invoke(...)` directly — no HTTP server — printing total/passed/failed/
+score and exiting `1` on any failure (for future CI use). `evaluate_one()` only checks an
+expectation if the example actually specifies it (e.g. `expected_query_type` present),
+matching "criteria... if expected" from the spec.
+
+**Deliberate scope limit, and a testing tradeoff worth knowing about:** `run_evaluation.py`
+calls the real graph, so its World Bank/FRED questions hit live APIs — this is what "call the
+local agent function directly" implies, and it's confirmed working (15/15 passing against the
+live World Bank API and this environment's placeholder FRED key, since the FRED eval
+questions only check `query_type`/`blocked`, not `chart` or real data — see the eval JSON).
+Because of that, this full pipeline is **not** part of the `pytest` suite, which the rest of
+this project keeps network-free by mocking `requests.get` everywhere. Instead,
+`tests/test_run_evaluation.py` unit-tests `evaluate_one()`'s scoring logic directly against a
+stub graph object (`_StubGraph`, just an object with `.invoke()`), and separately validates
+`eval_questions.json`'s structure (15 entries, required fields, category coverage) — so the
+important logic (the scoring rules) is covered by fast tests, while the live end-to-end
+behavior is verified by actually running the script, same as every other version's manual
+smoke test. If you add new eval questions or checks, prefer extending
+`test_run_evaluation.py`'s stub-based tests over trying to mock World Bank/FRED network calls
+inside a `run_evaluation()` test — that's more setup for less signal than testing
+`evaluate_one()` directly.
 
 ## How to work on a version
 
