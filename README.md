@@ -112,6 +112,7 @@ economics-agentic-rag/
 │   └── main.py                    # `uvicorn app.main:app --reload`
 ├── ui/
 │   └── streamlit_app.py           # `streamlit run ui/streamlit_app.py` — browser UI, calls the same graph
+├── assets/                        # README screenshots (see Screenshots)
 ├── docs/
 │   ├── project_summary.md         # Plain-language "explain it to a friend" overview
 │   └── api_examples.md            # A bigger set of real request/response examples
@@ -320,13 +321,21 @@ Should I invest based on next year's inflation?
 
 ### Screenshots
 
-_Add screenshots of the Streamlit UI here — e.g. the sidebar with example questions, and a
-full answer with evidence, data result, and chart._
+**Streamlit UI** — the sidebar's one-click example questions and `VECTOR_BACKEND`/`EMBEDDING_PROVIDER` explainer, next to the question box:
 
-```text
-docs/screenshots/ui_sidebar.png
-docs/screenshots/ui_answer.png
-```
+![Streamlit UI: sidebar with example questions and environment settings](assets/streamlit_ui_overview.png)
+
+**Evidence display** — a concept question ("What is unemployment?"), showing the generated answer, `query_type`/safety status/retrieval backend metrics, and the evidence table of retrieved source chunks:
+
+![Evidence display: answer and evidence/source documents table for a concept question](assets/streamlit_evidence_display.png)
+
+**World Bank time-series output** — a live data question ("Show GDP growth for Germany from 2018 to 2023."), showing `data_result` and the rendered line chart pulled from the World Bank Open Data API:
+
+![World Bank time-series output: GDP growth for Germany data result and line chart](assets/streamlit_worldbank_timeseries.png)
+
+**Blocked investment-advice safety response** — a personalized investment-advice question ("Should I invest based on next year's inflation?"), correctly classified as `unsafe_prediction` and blocked instead of answered:
+
+![Blocked investment-advice response: unsafe_prediction query type and Blocked safety status](assets/streamlit_blocked_investment_advice.png)
 
 Sample request/response — a calculation:
 
