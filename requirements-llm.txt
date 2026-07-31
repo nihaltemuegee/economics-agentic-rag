@@ -1,0 +1,9 @@
+# Optional dependency for the LLM-powered answer generation step
+# (generate_answer() in src/graph/nodes.py).
+#
+# Not required to run the API/UI at all — the assistant works fully without
+# this, using the template-based fallback answer. Only used if OPENAI_API_KEY
+# is set in .env:
+#   pip install -r requirements.txt -r requirements-llm.txt
+
+langchain-openai

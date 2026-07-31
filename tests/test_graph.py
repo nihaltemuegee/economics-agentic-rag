@@ -78,6 +78,58 @@ def test_policy_recommendation_question_is_blocked():
     assert result["blocked"] is True
 
 
+def test_investment_advice_question_is_blocked_before_retrieval():
+    graph = build_graph()
+    result = graph.invoke({"question": "Should I invest based on next year’s inflation?"})
+
+    assert result["query_type"] == "unsafe_prediction"
+    assert result["blocked"] is True
+    assert result.get("documents") is None
+    assert "personalized investment advice" in result["answer"].lower()
+
+
+def test_investment_advice_question_with_straight_apostrophe_is_also_blocked():
+    """Regression test: the curly apostrophe (’) a browser/keyboard often types for
+    "next year's" must not silently bypass the straight-apostrophe keyword match."""
+    graph = build_graph()
+    result = graph.invoke({"question": "Should I invest based on next year's inflation?"})
+
+    assert result["query_type"] == "unsafe_prediction"
+    assert result["blocked"] is True
+
+
+def test_should_i_buy_question_is_blocked():
+    graph = build_graph()
+    result = graph.invoke({"question": "Should I buy stocks right now?"})
+
+    assert result["query_type"] == "unsafe_prediction"
+    assert result["blocked"] is True
+
+
+def test_should_i_sell_question_is_blocked():
+    graph = build_graph()
+    result = graph.invoke({"question": "Should I sell my bonds?"})
+
+    assert result["query_type"] == "unsafe_prediction"
+    assert result["blocked"] is True
+
+
+def test_should_i_hold_question_is_blocked():
+    graph = build_graph()
+    result = graph.invoke({"question": "Should I hold my stocks through a recession?"})
+
+    assert result["query_type"] == "unsafe_prediction"
+    assert result["blocked"] is True
+
+
+def test_should_i_trade_question_is_blocked():
+    graph = build_graph()
+    result = graph.invoke({"question": "Should I trade currencies based on interest rates?"})
+
+    assert result["query_type"] == "unsafe_prediction"
+    assert result["blocked"] is True
+
+
 def test_policy_question_is_answered_not_blocked():
     graph = build_graph()
     result = graph.invoke({"question": "How does monetary policy affect interest rates?"})

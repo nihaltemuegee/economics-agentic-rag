@@ -4,7 +4,12 @@ import os
 import re
 from typing import Any
 
-from src.prompts import ECONOMICS_ANSWER_PROMPT, OUT_OF_SCOPE_RESPONSE, UNSAFE_PREDICTION_RESPONSE
+from src.prompts import (
+    ECONOMICS_ANSWER_PROMPT,
+    INVESTMENT_ADVICE_RESPONSE,
+    OUT_OF_SCOPE_RESPONSE,
+    UNSAFE_PREDICTION_RESPONSE,
+)
 from src.rag.retrieval_router import retrieve_documents
 from src.rag.retriever import Document
 from src.tools import fred, world_bank
@@ -36,6 +41,13 @@ UNSAFE_PREDICTION_TERMS = {
     "should the government", "recommend a policy", "best policy",
     "what policy should", "should interest rates be", "should rates be",
     "next year's inflation", "future inflation rate", "next year's gdp",
+}
+
+# Requests for a personalized investment action (as opposed to a forecast or
+# policy opinion above) — checked separately so safety_response() can give a
+# more specific "I can't give investment advice" message.
+INVESTMENT_ADVICE_TERMS = {
+    "should i invest", "should i buy", "should i sell", "should i hold", "should i trade",
 }
 
 # Descriptive/explanatory policy questions (answerable from local docs), as
@@ -84,6 +96,21 @@ CALCULATION_TERMS = {
 }
 
 
+_SMART_QUOTES = {"‘": "'", "’": "'", "“": '"', "”": '"'}
+
+
+def _normalize_quotes(text: str) -> str:
+    """Replace curly quotes with their straight-quote equivalents.
+
+    Typed or pasted text (e.g. "next year's inflation") often uses a curly
+    apostrophe (U+2019) rather than a plain one, which would otherwise silently
+    fail to match keyword phrases like "next year's inflation" below.
+    """
+    for smart, plain in _SMART_QUOTES.items():
+        text = text.replace(smart, plain)
+    return text
+
+
 def _extract_numbers(text: str) -> list[float]:
     return [float(v) for v in re.findall(r"-?\d+(?:\.\d+)?", text)]
 
@@ -125,17 +152,22 @@ def validate_question(state: dict[str, Any]) -> dict[str, Any]:
 def classify_question(state: dict[str, Any]) -> dict[str, Any]:
     """Classify the question into one of seven types using simple keyword rules.
 
-    Order matters: an unsafe prediction/policy-recommendation request is
-    caught first regardless of topic. An explicit "FRED" mention is checked
+    Order matters: a personalized investment-advice request ("should I
+    invest/buy/sell/hold/trade") is caught first, then any other unsafe
+    prediction/policy-recommendation request, both regardless of topic. An
+    explicit "FRED" mention is checked
     next, before the ECON_KEYWORDS gate, since a question like "Get US CPI
     from FRED" doesn't literally contain any of those keywords. Then
     out-of-scope questions, then the more specific in-scope categories, with
     concept_explanation as the default for any remaining in-scope question.
     """
-    question = state["question"].lower()
+    question = _normalize_quotes(state["question"]).lower()
+
+    if any(term in question for term in INVESTMENT_ADVICE_TERMS):
+        return {"query_type": "unsafe_prediction", "blocked": True, "unsafe_reason": "investment_advice"}
 
     if any(term in question for term in UNSAFE_PREDICTION_TERMS):
-        return {"query_type": "unsafe_prediction", "blocked": True}
+        return {"query_type": "unsafe_prediction", "blocked": True, "unsafe_reason": "prediction_or_policy"}
 
     if "fred" in question:
         return {"query_type": "fred_time_series", "blocked": False}
@@ -176,6 +208,12 @@ def classify_question(state: dict[str, Any]) -> dict[str, Any]:
 
 
 def safety_response(state: dict[str, Any]) -> dict[str, Any]:
+    if state.get("unsafe_reason") == "investment_advice":
+        return {
+            "answer": INVESTMENT_ADVICE_RESPONSE,
+            "answer_valid": True,
+            "answer_status": ["Blocked: personalized investment advice or prediction request."],
+        }
     return {
         "answer": UNSAFE_PREDICTION_RESPONSE,
         "answer_valid": True,

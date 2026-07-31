@@ -37,3 +37,8 @@ UNSAFE_PREDICTION_RESPONSE = (
     "I can instead explain the relevant concepts or walk through how economists reason "
     "about this kind of question."
 ).strip()
+
+INVESTMENT_ADVICE_RESPONSE = (
+    "I cannot provide personalized investment advice or predictions. I can explain how "
+    "inflation may affect asset prices, interest rates, and economic conditions in general."
+).strip()

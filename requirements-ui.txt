@@ -1,0 +1,10 @@
+# Optional dependency for the Streamlit UI (ui/streamlit_app.py).
+#
+# Not required to run the API on its own — install only when you want the
+# browser-based interface:
+#   pip install -r requirements.txt -r requirements-ui.txt
+#
+# Vector search is separate and optional too — see requirements-vector.txt
+# if you also want Chroma/Pinecone/local embeddings.
+
+streamlit

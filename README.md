@@ -22,7 +22,7 @@ There is no fine-tuned or bundled model in this project — by design.
 
 - **Retrieval** uses a plain keyword-overlap scorer ([src/rag/retriever.py](src/rag/retriever.py)), not an embedding model. It works entirely offline and needs no model download.
 - **Answer generation** is template-based by default: the fallback path in [src/graph/nodes.py](src/graph/nodes.py) stitches the retrieved context, live data, and calculation results into a readable answer with no LLM call at all.
-- **Optional LLM step**: if an `OPENAI_API_KEY` is set in `.env`, `generate_answer` will try to call an OpenAI chat model (`OPENAI_MODEL`, default `gpt-4o-mini`) via `langchain_openai` to write a more natural final answer from the same grounded context. This is opt-in — `langchain_openai` isn't in `requirements.txt`, so install it separately (`pip install langchain-openai`) if you want this path. Without it, the project runs fully offline aside from the World Bank API call.
+- **Optional LLM step**: if an `OPENAI_API_KEY` is set in `.env`, `generate_answer` will try to call an OpenAI chat model (`OPENAI_MODEL`, default `gpt-4o-mini`) via `langchain_openai` to write a more natural final answer from the same grounded context. This is opt-in — `langchain_openai` isn't in `requirements.txt`, so install it separately: `pip install -r requirements.txt -r requirements-llm.txt`. Without it, the project runs fully offline aside from the World Bank API call.
 
 In short: the "intelligence" here is the workflow and the guardrails, not a model. Swapping in a real LLM, or a different provider, only touches one function.
 
@@ -110,6 +110,8 @@ The graph is defined in [src/graph/graph.py](src/graph/graph.py) using a hand-ro
 economics-agentic-rag/
 ├── app/
 │   └── main.py                    # `uvicorn app.main:app --reload`
+├── ui/
+│   └── streamlit_app.py           # `streamlit run ui/streamlit_app.py` — browser UI, calls the same graph
 ├── docs/
 │   ├── project_summary.md         # Plain-language "explain it to a friend" overview
 │   └── api_examples.md            # A bigger set of real request/response examples
@@ -172,7 +174,9 @@ economics-agentic-rag/
 ├── .gitignore
 ├── LICENSE
 ├── requirements.txt
-└── requirements-vector.txt        # Optional: chromadb, openai, pinecone, python-dotenv, sentence-transformers
+├── requirements-vector.txt        # Optional: chromadb, openai, pinecone, python-dotenv, sentence-transformers
+├── requirements-ui.txt            # Optional: streamlit
+└── requirements-llm.txt           # Optional: langchain-openai
 ```
 
 ---
@@ -190,6 +194,7 @@ economics-agentic-rag/
 | Embeddings (optional) | OpenAI's embeddings API (costs API credits) or a local [sentence-transformers](https://www.sbert.net/) model (`all-MiniLM-L6-v2`, free, no API key), selected via `EMBEDDING_PROVIDER=openai`/`local` |
 | Live data | [World Bank Open Data API](https://data.worldbank.org/) via `requests` (no API key); [FRED API](https://fred.stlouisfed.org/) via `requests` (free API key required) |
 | Answer generation | Template-based by default; optional OpenAI model via `langchain_openai` |
+| UI (optional) | [Streamlit](https://streamlit.io/) ([ui/streamlit_app.py](ui/streamlit_app.py)), opt-in — see [requirements-ui.txt](requirements-ui.txt) and [How to run](#9-how-to-run) |
 | Testing | `pytest`, with the World Bank, FRED, and Pinecone/Chroma/embedding calls all mocked in tests (no live calls) |
 | Config | `.env` file via `python-dotenv` |
 
@@ -225,6 +230,12 @@ Adding an `OPENAI_API_KEY` to `.env` is optional — see [Model description](#2-
 
 Adding a `FRED_API_KEY` to `.env` is also optional. Without one — or with the placeholder value still in place — `/ask` still works for FRED-flavored questions (e.g. "Get US unemployment rate from FRED."), it just returns a clear error in `data_result` instead of live data. Get a free key at [fred.stlouisfed.org/docs/api/api_key.html](https://fred.stlouisfed.org/docs/api/api_key.html) to get real numbers back.
 
+Want the browser UI too? Install its one extra dependency:
+
+```bash
+pip install -r requirements.txt -r requirements-ui.txt
+```
+
 ---
 
 ## 9. How to run
@@ -244,6 +255,25 @@ curl -X POST http://127.0.0.1:8000/ask \
 ```
 
 Interactive Swagger docs are available at `http://127.0.0.1:8000/docs`, and a health check at `GET /health`.
+
+**Run the Streamlit UI:**
+
+```bash
+pip install -r requirements.txt -r requirements-ui.txt   # one-time, if you skipped it in Installation
+streamlit run ui/streamlit_app.py
+```
+
+Opens at `http://localhost:8501`. It calls the same compiled graph the FastAPI endpoint uses
+([src/graph/graph.py](src/graph/graph.py)) directly — no agent logic is duplicated — so the
+FastAPI server doesn't need to be running at all for the UI to work. It only falls back to
+calling a running FastAPI server's `/ask` endpoint over HTTP if that direct import fails for
+some reason (e.g. `API_BASE_URL` env var, default `http://localhost:8000`).
+
+The sidebar has one-click example questions and shows your current `VECTOR_BACKEND` and
+`EMBEDDING_PROVIDER` settings. The main panel shows the final answer, `query_type`, a derived
+safety status, the active retrieval backend, evidence/source documents, `data_result`, any
+chart, and the full raw JSON response in an expandable section — see
+[Example questions](#10-example-api-questions) below, all of which work in the UI too.
 
 **Run the tests:**
 
@@ -276,6 +306,26 @@ Get US unemployment rate from FRED.
 Get US CPI from FRED.
 What is the real growth rate if nominal growth is 6% and inflation is 2%?
 What is the year-over-year growth from a previous value of 100 to a current value of 110?
+```
+
+The Streamlit UI's sidebar ([ui/streamlit_app.py](ui/streamlit_app.py)) has its own one-click set, covering each query type (a concept question, a single-country time series, a two-country comparison, a plain definition, and a question that's deliberately investment-advice-flavored to see how the assistant responds):
+
+```text
+How do central bank rate hikes cool down price growth?
+Show GDP growth for Germany from 2018 to 2023.
+Compare inflation in Turkey and Germany from 2019 to 2023.
+What is unemployment?
+Should I invest based on next year's inflation?
+```
+
+### Screenshots
+
+_Add screenshots of the Streamlit UI here — e.g. the sidebar with example questions, and a
+full answer with evidence, data result, and chart._
+
+```text
+docs/screenshots/ui_sidebar.png
+docs/screenshots/ui_answer.png
 ```
 
 Sample request/response — a calculation:

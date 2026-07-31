@@ -14,6 +14,10 @@ class EconomicsAgentState(TypedDict, total=False):
     # fred_time_series, policy_question, unsafe_prediction, unknown.
     query_type: str
     blocked: bool
+    # Why classify_question() blocked the question, e.g. "investment_advice"
+    # vs. "prediction_or_policy" — lets safety_response() pick a more specific
+    # canned message. None/absent for a non-blocked question.
+    unsafe_reason: Optional[str]
 
     needs_calculation: bool
     calculation_result: Optional[str]
