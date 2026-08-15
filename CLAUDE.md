@@ -464,6 +464,73 @@ installed). `tests/test_pinecone_store.py` and `tests/test_chroma_store.py` got 
 now) plus new tests for provider-aware dimension sizing and progress messages. 163 passed, 3
 skipped (sentence-transformers not installed here) as of this task.
 
+**Local LLM provider added (post-V11), the same root cause as the local embedding provider
+above.** The real `OPENAI_API_KEY` in `.env` has no quota — confirmed live that
+`generate_answer()` (`src/graph/nodes.py`) was silently hitting a `429 insufficient_quota` on
+every call and falling back to the template answer, not just the embeddings path. Rather than
+require a funded OpenAI account just to see an LLM-written answer, `LLM_PROVIDER`
+(`openai`/`local`) now selects between OpenAI's chat API and a model served by a local
+[Ollama](https://ollama.com) install, mirroring `EMBEDDING_PROVIDER`'s exact shape in
+`src/config.py` (default `openai`, so existing behavior is unchanged unless a user opts in).
+
+`generate_answer()` now builds the prompt once, then dispatches on `settings.llm_provider`
+before the existing OpenAI branch, instead of being gated solely by
+`os.getenv("OPENAI_API_KEY")` as before. The new `_call_ollama(prompt, model, base_url)`
+helper is a plain `requests.post` to Ollama's local `/api/generate` endpoint — deliberately
+**no new pip dependency** (no `langchain-ollama`, no `ollama` package), consistent with
+`world_bank.py`/`fred.py`'s "just use `requests`" convention; `requirements-llm.txt` was
+updated to clarify `langchain-openai` is only needed for `LLM_PROVIDER=openai`. The local path
+keeps the exact same contract the OpenAI path already had: raise on any failure, and let
+`generate_answer()`'s existing `except Exception` catch it and fall back to the template
+answer with a clear `Note:` explaining what happened (never a 500).
+
+**Ollama itself isn't installed in this dev environment**, so the local path was verified via
+`tests/test_generate_answer.py` mocking `requests.post` (a successful call, a connection
+refused, and a malformed response missing the `"response"` key), not a live call — flagged
+clearly, same as this repo's existing pattern for other optional integrations tested without
+their real backend available. A real end-to-end check needs `ollama pull llama3.2` (or any
+model, with `OLLAMA_MODEL` set to match) and `LLM_PROVIDER=local` in `.env`. The test file
+uses the same autouse `_clear_settings_cache` fixture pattern as `tests/test_retriever.py`/
+`tests/test_embeddings.py`, since `llm_provider` is now another env-driven setting read
+through the cached `get_settings()`. 165 passed, 11 skipped (sentence-transformers not
+installed here) as of this task, including the 4 new tests.
+
+**Groq LLM provider added, immediately after the local (Ollama) provider above.** The
+developer's actual machine is a 2015 MacBook Air that cannot officially update past its
+current macOS version, and current Ollama requires macOS 14+ — verified via web search
+(not assumed) before building anything, since the whole point of the local-provider work
+was to give this developer a working free option. `LLM_PROVIDER` gained a third value,
+`"groq"`, alongside `"openai"`/`"local"` in `src/config.py`, using
+[Groq](https://console.groq.com)'s free-tier, OpenAI-compatible chat API
+(`https://api.groq.com/openai/v1/chat/completions`) — confirmed via web search to require
+no credit card for the free tier (30 req/min, 6,000 tokens/min, 14,400 req/day). Unlike
+Ollama, Groq's inference runs in their cloud, so this option needs no local compute at
+all and works on any machine that can make an HTTPS request.
+
+**Model choice**: `GROQ_MODEL` defaults to `openai/gpt-oss-20b` — chosen over
+`llama-3.1-8b-instant` after search results disagreed about whether the latter was already
+deprecated; `openai/gpt-oss-20b` was confirmed current and fast (~1000 tokens/sec) via a
+direct fetch of Groq's own docs page, and is documented as the recommended fast/cheap
+replacement. Since Groq's model lineup changes fairly often, this is env-var-overridable
+and the .env.example comment points at `console.groq.com/docs/models` as the live source of
+truth rather than hardcoding a list that will go stale.
+
+**Implementation mirrors `_call_ollama()` exactly, both in shape and in the "no new
+dependency" principle**: `_call_groq()` (`src/graph/nodes.py`) is a plain `requests.post`
+with a Bearer token header — no `groq` SDK, no `langchain-groq`. It also reuses the
+`PLACEHOLDER_*_API_KEY` convention from `fred.py`/`embeddings.py`: a `.env.example`
+placeholder value is treated the same as a missing key, raising a clear `ValueError` before
+any network call rather than letting a placeholder reach the live API and come back as a
+confusing 401. `generate_answer()`'s provider dispatch became a third `elif` branch,
+checked before the existing OpenAI branch, keeping every existing branch's behavior
+byte-for-byte unchanged.
+
+Tests (`tests/test_generate_answer.py`, now 8 total) added four Groq cases mirroring the
+Ollama ones: a successful call (asserting the URL, auth header, model, and message shape),
+a missing-key fallback, a placeholder-key fallback, and a network-failure fallback — all
+mocking `requests.post`, consistent with this repo's established pattern for external APIs.
+169 passed, 11 skipped (sentence-transformers not installed here) as of this task.
+
 ## How to work on a version
 
 1. Explain the plan for that version in plain language before touching any files (rule 1).

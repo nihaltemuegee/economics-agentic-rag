@@ -4,6 +4,8 @@ import os
 import re
 from typing import Any
 
+import requests
+
 from src.prompts import (
     ECONOMICS_ANSWER_PROMPT,
     INVESTMENT_ADVICE_RESPONSE,
@@ -498,6 +500,60 @@ def _format_data_result_for_answer(data_result: Any) -> str:
     return f"{series_id} (source: FRED) — {series_text}"
 
 
+# The exact placeholder value shipped in .env.example — if this is still in
+# place, the key was never actually configured. Same convention as
+# src/tools/fred.py's PLACEHOLDER_API_KEY.
+PLACEHOLDER_GROQ_API_KEY = "your_groq_api_key_here"
+
+
+def _call_groq(prompt: str, model: str, api_key: str | None) -> str:
+    """Call Groq's free-tier, OpenAI-compatible chat API and return the response text.
+
+    No local compute needed (unlike LLM_PROVIDER=local/Ollama), so this works
+    on any machine, including ones too old to run Ollama. Get a free key at
+    https://console.groq.com/keys — no credit card required for the free
+    tier. Raises ValueError if GROQ_API_KEY is missing or still the
+    .env.example placeholder, and on any other failure (network error, bad
+    response shape); the caller is responsible for falling back gracefully.
+    """
+    if not api_key or api_key.strip() == PLACEHOLDER_GROQ_API_KEY:
+        raise ValueError("GROQ_API_KEY is not configured. Add a real key to your .env file.")
+
+    response = requests.post(
+        "https://api.groq.com/openai/v1/chat/completions",
+        headers={"Authorization": f"Bearer {api_key}"},
+        json={"model": model, "messages": [{"role": "user", "content": prompt}]},
+        timeout=30,
+    )
+    response.raise_for_status()
+    payload = response.json()
+    try:
+        return payload["choices"][0]["message"]["content"]
+    except (KeyError, IndexError) as exc:
+        raise ValueError(f"Unexpected Groq response shape: {payload}") from exc
+
+
+def _call_ollama(prompt: str, model: str, base_url: str) -> str:
+    """Call a local Ollama model and return its response text.
+
+    Requires Ollama (https://ollama.com) installed and running locally, with
+    `model` already pulled (e.g. `ollama pull llama3.2`). No API key, no
+    per-call cost, no quota limits — everything runs on this machine. Raises
+    on any failure (connection refused, model not pulled, bad response
+    shape); the caller is responsible for falling back gracefully.
+    """
+    response = requests.post(
+        f"{base_url}/api/generate",
+        json={"model": model, "prompt": prompt, "stream": False},
+        timeout=60,
+    )
+    response.raise_for_status()
+    payload = response.json()
+    if "response" not in payload:
+        raise ValueError(f"Unexpected Ollama response shape: {payload}")
+    return payload["response"]
+
+
 def generate_answer(state: dict[str, Any]) -> dict[str, Any]:
     docs = state.get("documents", [])
     context = _format_context(docs)
@@ -505,20 +561,33 @@ def generate_answer(state: dict[str, Any]) -> dict[str, Any]:
     data_result = state.get("data_result")
     data_result_text = _format_data_result_for_answer(data_result) if data_result else None
 
-    if os.getenv("OPENAI_API_KEY"):
+    from src.config import get_settings
+
+    settings = get_settings()
+    prompt = ECONOMICS_ANSWER_PROMPT.format(
+        question=state["question"],
+        context=context or "None",
+        data_result=data_result_text or "None",
+        calculation_result=calculation_result or "None",
+    )
+
+    if settings.llm_provider == "local":
+        try:
+            answer_text = _call_ollama(prompt, settings.ollama_model, settings.ollama_base_url)
+            return {"answer": answer_text}
+        except Exception as exc:
+            fallback_note = f"Local LLM (Ollama) call failed, using fallback response. Error: {exc}"
+    elif settings.llm_provider == "groq":
+        try:
+            answer_text = _call_groq(prompt, settings.groq_model, settings.groq_api_key)
+            return {"answer": answer_text}
+        except Exception as exc:
+            fallback_note = f"Groq call failed, using fallback response. Error: {exc}"
+    elif os.getenv("OPENAI_API_KEY"):
         try:
             from langchain_openai import ChatOpenAI
 
-            from src.config import get_settings
-
-            settings = get_settings()
             llm = ChatOpenAI(model=settings.openai_model, temperature=0)
-            prompt = ECONOMICS_ANSWER_PROMPT.format(
-                question=state["question"],
-                context=context or "None",
-                data_result=data_result_text or "None",
-                calculation_result=calculation_result or "None",
-            )
             response = llm.invoke(prompt)
             return {"answer": response.content}
         except Exception as exc:

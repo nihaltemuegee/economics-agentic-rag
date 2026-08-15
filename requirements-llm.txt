@@ -2,8 +2,14 @@
 # (generate_answer() in src/graph/nodes.py).
 #
 # Not required to run the API/UI at all — the assistant works fully without
-# this, using the template-based fallback answer. Only used if OPENAI_API_KEY
-# is set in .env:
+# this, using the template-based fallback answer.
+#
+# Only needed for LLM_PROVIDER=openai (the default):
 #   pip install -r requirements.txt -r requirements-llm.txt
+#
+# LLM_PROVIDER=local needs no extra Python package at all — generate_answer()
+# calls Ollama (https://ollama.com) over plain HTTP via `requests`, already
+# in requirements.txt. Install the free Ollama app instead, then
+# `ollama pull llama3.2` (or any model you prefer).
 
 langchain-openai

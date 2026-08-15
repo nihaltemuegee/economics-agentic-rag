@@ -22,7 +22,11 @@ There is no fine-tuned or bundled model in this project — by design.
 
 - **Retrieval** uses a plain keyword-overlap scorer ([src/rag/retriever.py](src/rag/retriever.py)), not an embedding model. It works entirely offline and needs no model download.
 - **Answer generation** is template-based by default: the fallback path in [src/graph/nodes.py](src/graph/nodes.py) stitches the retrieved context, live data, and calculation results into a readable answer with no LLM call at all.
-- **Optional LLM step**: if an `OPENAI_API_KEY` is set in `.env`, `generate_answer` will try to call an OpenAI chat model (`OPENAI_MODEL`, default `gpt-4o-mini`) via `langchain_openai` to write a more natural final answer from the same grounded context. This is opt-in — `langchain_openai` isn't in `requirements.txt`, so install it separately: `pip install -r requirements.txt -r requirements-llm.txt`. Without it, the project runs fully offline aside from the World Bank API call.
+- **Optional LLM step**, selected by `LLM_PROVIDER`: `generate_answer` can call a real model to write a more natural final answer from the same grounded context, instead of the template.
+  - `LLM_PROVIDER=openai` (default) calls an OpenAI chat model (`OPENAI_MODEL`, default `gpt-4o-mini`) via `langchain_openai`, using `OPENAI_API_KEY`. `langchain_openai` isn't in `requirements.txt`, so install it separately: `pip install -r requirements.txt -r requirements-llm.txt`.
+  - `LLM_PROVIDER=local` calls a model served by [Ollama](https://ollama.com) running on your own machine (`OLLAMA_MODEL`, default `llama3.2`) — free, no API key, no quota limits, and no extra Python package (it's a plain HTTP call via `requests`). Install Ollama and run `ollama pull llama3.2` (or any model, setting `OLLAMA_MODEL` to match) first. Needs macOS 14+ (or Linux/Windows) and enough local compute to run a model — not an option on older Macs.
+  - `LLM_PROVIDER=groq` calls [Groq](https://console.groq.com)'s free-tier cloud API (`GROQ_MODEL`, default `openai/gpt-oss-20b`) — no local compute needed, so it works on any machine, and no extra Python package (also a plain `requests` call). Get a free key at [console.groq.com/keys](https://console.groq.com/keys) (no credit card required for the free tier).
+  - All three are opt-in and never required — without any of them, the project runs fully offline aside from the World Bank/FRED API calls.
 
 In short: the "intelligence" here is the workflow and the guardrails, not a model. Swapping in a real LLM, or a different provider, only touches one function.
 
@@ -194,7 +198,7 @@ economics-agentic-rag/
 | Vector search (optional) | [Pinecone](https://www.pinecone.io/) (cloud) or [Chroma](https://www.trychroma.com/) (local, on-disk), opt-in via `VECTOR_BACKEND=pinecone`/`chroma` — see [requirements-vector.txt](requirements-vector.txt) and [Data sources](#11-data-sources) |
 | Embeddings (optional) | OpenAI's embeddings API (costs API credits) or a local [sentence-transformers](https://www.sbert.net/) model (`all-MiniLM-L6-v2`, free, no API key), selected via `EMBEDDING_PROVIDER=openai`/`local` |
 | Live data | [World Bank Open Data API](https://data.worldbank.org/) via `requests` (no API key); [FRED API](https://fred.stlouisfed.org/) via `requests` (free API key required) |
-| Answer generation | Template-based by default; optional OpenAI model via `langchain_openai` |
+| Answer generation | Template-based by default; optional LLM step via `LLM_PROVIDER=openai` (`langchain_openai`), `LLM_PROVIDER=local` ([Ollama](https://ollama.com), no API key, needs macOS 14+), or `LLM_PROVIDER=groq` ([Groq](https://console.groq.com) free tier, no local compute needed) |
 | UI (optional) | [Streamlit](https://streamlit.io/) ([ui/streamlit_app.py](ui/streamlit_app.py)), opt-in — see [requirements-ui.txt](requirements-ui.txt) and [How to run](#9-how-to-run) |
 | Testing | `pytest`, with the World Bank, FRED, and Pinecone/Chroma/embedding calls all mocked in tests (no live calls) |
 | Config | `.env` file via `python-dotenv` |
@@ -227,7 +231,7 @@ requests
 pytest
 ```
 
-Adding an `OPENAI_API_KEY` to `.env` is optional — see [Model description](#2-model-description). Without it, the assistant still works and returns answers built directly from the retrieved documents, live data, and calculations.
+Adding an `OPENAI_API_KEY` to `.env` is optional — see [Model description](#2-model-description). Without it, the assistant still works and returns answers built directly from the retrieved documents, live data, and calculations. Prefer a free model instead? Set `LLM_PROVIDER=groq` and add a free key from [console.groq.com/keys](https://console.groq.com/keys) — no local compute needed, so it works on any machine (including Macs too old for Ollama's macOS 14+ requirement). `LLM_PROVIDER=local` (Ollama) is also available if your machine supports it. Neither needs a pip install beyond `requirements.txt`.
 
 Adding a `FRED_API_KEY` to `.env` is also optional. Without one — or with the placeholder value still in place — `/ask` still works for FRED-flavored questions (e.g. "Get US unemployment rate from FRED."), it just returns a clear error in `data_result` instead of live data. Get a free key at [fred.stlouisfed.org/docs/api/api_key.html](https://fred.stlouisfed.org/docs/api/api_key.html) to get real numbers back.
 
